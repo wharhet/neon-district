@@ -36,13 +36,14 @@ pointing/emulate_mouse_from_touch=false
 
 [rendering]
 
-scaling_3d/mode=2
-scaling_3d/scale=1.0
-lights_and_shadows/directional_shadow/size=2048
-lights_and_shadows/positional_shadow/atlas_size=2048
+scaling_3d/mode=1
+scaling_3d/scale=0.75
+lights_and_shadows/directional_shadow/size=1024
+lights_and_shadows/positional_shadow/atlas_size=1024
 occlusion_culling/use_occlusion_culling=true
 
 renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="mobile"
 textures/canvas_textures/default_texture_filter=0
 textures/vram_compression/import_etc2_astc=true
 environment/defaults/default_clear_color=Color(0.02, 0.02, 0.06, 1)

@@ -284,42 +284,90 @@ func _build_hud() -> void:
 	death_panel.visible = false
 	hud_layer.add_child(death_panel)
 
+var _joy_base: Panel
+var _joy_knob: Panel
+var _joy_id := -1
+
+func _circle_style(color: Color) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new()
+	st.bg_color = color
+	st.set_corner_radius_all(999)
+	st.border_color = Color(1, 1, 1, 0.35)
+	st.set_border_width_all(2)
+	return st
+
 func _build_touch() -> void:
 	touch_layer = CanvasLayer.new()
 	add_child(touch_layer)
-	# [文字, 锚点预设, 偏移, 动作]；左下方向键，右下战斗键，半透明不挡画面
+	# 左下拖拽摇杆：圆形底盘+圆钮，推满奔跑
+	_joy_base = Panel.new()
+	_joy_base.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_joy_base.position = Vector2(60, -380)
+	_joy_base.size = Vector2(300, 300)
+	_joy_base.add_theme_stylebox_override("panel", _circle_style(Color(0.1, 0.15, 0.25, 0.35)))
+	_joy_base.mouse_filter = Control.MOUSE_FILTER_STOP
+	_joy_base.gui_input.connect(_joy_input)
+	touch_layer.add_child(_joy_base)
+	_joy_knob = Panel.new()
+	_joy_knob.size = Vector2(130, 130)
+	_joy_knob.position = Vector2(85, 85)
+	_joy_knob.add_theme_stylebox_override("panel", _circle_style(Color(0.4, 0.8, 1.0, 0.55)))
+	_joy_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_joy_base.add_child(_joy_knob)
+	# 右下圆形动作键。注意：项目 emulate_mouse_from_touch=false，
+	# Button 收不到触摸，必须用 gui_input 直接处理 ScreenTouch。
 	var specs := [
-		["▲", Control.PRESET_BOTTOM_LEFT, Vector2(150, -420), "up"],
-		["▼", Control.PRESET_BOTTOM_LEFT, Vector2(150, -180), "down"],
-		["◀", Control.PRESET_BOTTOM_LEFT, Vector2(20, -300), "left"],
-		["▶", Control.PRESET_BOTTOM_LEFT, Vector2(280, -300), "right"],
-		["射击", Control.PRESET_BOTTOM_RIGHT, Vector2(-190, -300), "shoot"],
-		["瞄准", Control.PRESET_BOTTOM_RIGHT, Vector2(-360, -300), "aim"],
-		["互动", Control.PRESET_BOTTOM_RIGHT, Vector2(-190, -450), "interact"],
-		["击倒", Control.PRESET_BOTTOM_RIGHT, Vector2(-360, -450), "takedown"],
-		["冲刺", Control.PRESET_BOTTOM_RIGHT, Vector2(-530, -300), "dash"],
-		["蹲行", Control.PRESET_BOTTOM_RIGHT, Vector2(-530, -450), "crouch"],
-		["换弹", Control.PRESET_BOTTOM_RIGHT, Vector2(-190, -160), "reload"],
+		["射击", Vector2(-210, -330), "shoot", 170],
+		["互动", Vector2(-210, -540), "interact", 150],
+		["瞄准", Vector2(-420, -300), "aim", 140],
+		["击倒", Vector2(-420, -500), "takedown", 140],
+		["冲刺", Vector2(-600, -300), "dash", 140],
+		["蹲行", Vector2(-600, -500), "crouch", 140],
+		["换弹", Vector2(-210, -150), "reload", 130],
 	]
 	for spec in specs:
 		var b := Button.new()
 		b.text = spec[0]
-		b.set_anchors_preset(spec[1])
-		b.position = spec[2]
-		b.size = Vector2(160, 130)
-		b.modulate = Color(1, 1, 1, 0.5)
-		b.add_theme_font_size_override("font_size", 32)
-		var action: String = spec[3]
+		b.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		b.position = spec[1]
+		b.size = Vector2(spec[3], spec[3])
+		b.add_theme_font_size_override("font_size", 34)
+		b.add_theme_stylebox_override("normal", _circle_style(Color(0.08, 0.12, 0.22, 0.45)))
+		b.add_theme_stylebox_override("pressed", _circle_style(Color(0.2, 0.6, 0.9, 0.65)))
+		b.add_theme_stylebox_override("hover", _circle_style(Color(0.08, 0.12, 0.22, 0.45)))
+		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		var action: String = spec[2]
 		b.button_down.connect(func() -> void: _touch_press(action, true))
 		b.button_up.connect(func() -> void: _touch_press(action, false))
+		b.gui_input.connect(func(e: InputEvent) -> void:
+			if e is InputEventScreenTouch:
+				_touch_press(action, e.pressed)
+				b.accept_event())
 		touch_layer.add_child(b)
 	touch_layer.visible = DisplayServer.is_touchscreen_available()
 
+func _joy_input(e: InputEvent) -> void:
+	if e is InputEventScreenTouch:
+		if e.pressed:
+			_joy_id = e.index
+			_joy_update(e.position)
+		elif e.index == _joy_id:
+			_joy_id = -1
+			touch_dir = Vector2.ZERO
+			_joy_knob.position = Vector2(85, 85)
+	elif e is InputEventScreenDrag and e.index == _joy_id:
+		_joy_update(e.position)
+
+func _joy_update(global_pos: Vector2) -> void:
+	var center := _joy_base.global_position + Vector2(150, 150)
+	var v := (global_pos - center) / 110.0
+	if v.length() > 1.0:
+		v = v.normalized()
+	touch_dir = v if v.length() > 0.15 else Vector2.ZERO
+	_joy_knob.position = Vector2(85, 85) + v * 80.0
+
 func _touch_press(action: String, pressed: bool) -> void:
 	_touch_state[action] = pressed
-	touch_dir = Vector2(
-		(1.0 if _touch_state.get("right", false) else 0.0) - (1.0 if _touch_state.get("left", false) else 0.0),
-		(1.0 if _touch_state.get("down", false) else 0.0) - (1.0 if _touch_state.get("up", false) else 0.0))
 	if pressed and action == "shoot":
 		_shoot()
 	if pressed and action == "interact":
@@ -362,6 +410,9 @@ func _open_dialogue(speaker: String, text: String, options: Array) -> void:
 		b.add_theme_font_size_override("font_size", 22)
 		var idx := i
 		b.pressed.connect(func() -> void: _choose_option(idx))
+		b.gui_input.connect(func(e: InputEvent) -> void:
+			if e is InputEventScreenTouch and e.pressed:
+				_choose_option(idx))
 		dialogue_options.add_child(b)
 	dialogue_panel.visible = true
 	alley.input_locked = true

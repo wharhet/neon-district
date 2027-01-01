@@ -30,7 +30,9 @@ var dash_velocity := Vector3.ZERO # 冲刺义体
 var touch_dir := Vector2.ZERO
 var fps_label: Label
 var quality_btn: Button
-var quality_high := true # 高=原生1080p全开，均衡=FSR2缩放保流畅
+var quality_high := false # 默认流畅：0.75缩放+动态分辨率；高=原生1080p全开(手机卡)
+var dyn_scale := 0.75
+var _dyn_t := 0.0
 
 func _ready() -> void:
 	rng.seed = 20270101
@@ -247,14 +249,15 @@ func _build_environment() -> void:
 	env.glow_intensity = 0.55
 	env.glow_strength = 1.1
 	env.glow_bloom = 0.08
-	env.ssao_enabled = true
+	var fwd: bool = OS.get_name() != "Android" # Android 走 Mobile 渲染器，关贵效果
+	env.ssao_enabled = fwd
 	env.ssao_radius = 1.4
 	env.ssao_intensity = 1.6
-	env.ssr_enabled = true
+	env.ssr_enabled = fwd
 	env.ssr_max_steps = 64
-	env.sdfgi_enabled = true
+	env.sdfgi_enabled = fwd
 	env.sdfgi_use_occlusion = true
-	env.volumetric_fog_enabled = true
+	env.volumetric_fog_enabled = fwd
 	env.volumetric_fog_density = 0.035
 	env.volumetric_fog_albedo = Color(0.45, 0.58, 0.85)
 	env.volumetric_fog_emission = Color(0.05, 0.08, 0.16)
@@ -718,7 +721,7 @@ func _find_skeleton(node: Node) -> Skeleton3D:
 # ---------- 雨 / 蒸汽 / 飞行器 ----------
 func _build_atmosphere() -> void:
 	var rain := GPUParticles3D.new()
-	rain.amount = 1100
+	rain.amount = 550 if OS.has_feature("mobile") else 1100
 	rain.lifetime = 0.9
 	rain.position = Vector3(0, 13, -25)
 	var pm := ParticleProcessMaterial.new()
@@ -801,12 +804,15 @@ func _build_credits() -> void:
 	fps_label.text = "FPS --"
 	layer.add_child(fps_label)
 	quality_btn = Button.new()
-	quality_btn.text = "画质:高(F10)"
+	quality_btn.text = "画质:流畅(F10)"
 	quality_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	quality_btn.position = Vector2(-224, 12)
 	quality_btn.custom_minimum_size = Vector2(200, 52)
 	quality_btn.add_theme_font_size_override("font_size", 24)
 	quality_btn.pressed.connect(_toggle_quality)
+	quality_btn.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventScreenTouch and e.pressed:
+			_toggle_quality())
 	layer.add_child(quality_btn)
 	credits_panel = PanelContainer.new()
 	credits_panel.set_anchors_preset(Control.PRESET_CENTER)
@@ -841,11 +847,24 @@ func _toggle_quality() -> void:
 	var vp := get_viewport()
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 	vp.scaling_3d_scale = 1.0 if quality_high else 0.67
-	quality_btn.text = "画质:高(F10)" if quality_high else "画质:均衡(F10)"
+	quality_btn.text = "画质:流畅(F10)" if quality_high else "画质:均衡(F10)"
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if fps_label != null:
 		fps_label.text = "FPS %d" % Engine.get_frames_per_second()
+	# 动态分辨率：流畅档下 FPS<50 降缩放，>58 升回，目标稳 60
+	if not quality_high:
+		_dyn_t += delta
+		if _dyn_t > 0.5:
+			_dyn_t = 0.0
+			var fps := Engine.get_frames_per_second()
+			var old := dyn_scale
+			if fps < 50 and dyn_scale > 0.5:
+				dyn_scale = maxf(0.5, dyn_scale - 0.05)
+			elif fps > 58 and dyn_scale < 0.85:
+				dyn_scale = minf(0.85, dyn_scale + 0.05)
+			if dyn_scale != old:
+				get_viewport().scaling_3d_scale = dyn_scale
 
 func show_credits() -> void:
 	if credits_panel != null:
@@ -888,7 +907,7 @@ func _physics_process(delta: float) -> void:
 		input_dir = Vector2.ZERO
 	if auto_walk:
 		input_dir = Vector2(0, -1)
-	var running := Input.is_action_pressed("run") or auto_walk
+	var running := Input.is_action_pressed("run") or auto_walk or touch_dir.length() > 0.85
 	if auto_tour:
 		# 30 秒录屏脚本：走 10s → 跑 6s → 转向 2s → 走回 12s
 		input_dir = Vector2(0, -1)
