@@ -45,7 +45,6 @@ func _ready() -> void:
 	await _frames(5)
 	mission = alley.mission
 	mission.touch_layer.visible = true
-	print("VP ", get_viewport().get_visible_rect().size, " win ", get_window().size)
 	await _frames(3)
 	# 1 摇杆拖动移动
 	var joy_center: Vector2 = mission._joy_base.get_global_rect().get_center()
