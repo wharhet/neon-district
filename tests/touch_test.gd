@@ -38,6 +38,7 @@ func _ready() -> void:
 	drag(0, Vector2(160, 455))
 	await wait_frames(30)
 	check("摇杆拖动移动", main.player.position.z < start.z - 0.8)
+	check("移动后 y 不变不下落", absf(main.player.position.y) < 0.001)
 	check("摇杆向量非零", main.ui.joy_vector.length() > 0.5)
 	# 2 多点触控：保持摇杆，另一指按冲刺（index 1）
 	var before_dash: Vector3 = main.player.position
@@ -71,5 +72,10 @@ func _ready() -> void:
 	await wait_frames(3)
 	touch(5, Vector2(440, 635), false)
 	check("触摸关闭对话", not main.ui.dialog_open)
+	# 6 静置 2 秒角色/NPC/相机不掉
+	await wait_frames(120)
+	check("静置后角色 y 仍为 0", absf(main.player.position.y) < 0.001)
+	check("NPC 不下落", absf(main.npc.position.y) < 0.1)
+	check("相机不下落", main.camera.position.y > 10.0)
 	print("触摸测试结果：%d 通过，%d 失败" % [passed, failed])
 	get_tree().quit(1 if failed > 0 else 0)

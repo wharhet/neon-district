@@ -55,8 +55,9 @@ func _physics_process(delta: float) -> void:
 		player.velocity = _dash_dir * 13.0
 	else:
 		player.velocity = dir * speed
-	player.velocity.y = -4.0
+	player.velocity.y = 0.0  # 固定斜俯视角：锁 y，无重力下落
 	player.move_and_slide()
+	player.position.y = 0.0
 	player.position.x = clampf(player.position.x, -ROOM.x / 2 + 0.6, ROOM.x / 2 - 0.6)
 	player.position.z = clampf(player.position.z, -ROOM.y / 2 + 0.6, ROOM.y / 2 - 0.6)
 	if dir.length() > 0.05:
@@ -168,6 +169,14 @@ func _build_room() -> void:
 	add_child(cyan)
 	var floor_m := _mat(Color(0.09, 0.1, 0.16))
 	_box(self, Vector3(0, -0.25, 0), Vector3(ROOM.x, 0.5, ROOM.y), floor_m)
+	var floor_body := StaticBody3D.new()  # 地板碰撞，顶面 y=0
+	var floor_col := CollisionShape3D.new()
+	var floor_shape := BoxShape3D.new()
+	floor_shape.size = Vector3(ROOM.x, 0.5, ROOM.y)
+	floor_col.shape = floor_shape
+	floor_col.position = Vector3(0, -0.25, 0)
+	floor_body.add_child(floor_col)
+	add_child(floor_body)
 	# 地面霓虹条（自发光，烘焙感）
 	for i in range(-3, 4):
 		_box(self, Vector3(i * 2.4, 0.02, 0), Vector3(0.08, 0.04, ROOM.y - 1),
