@@ -1,0 +1,610 @@
+extends Node3D
+## 《霓虹街区》写实 3D 雨夜窄巷（约 50 米）：第三人称过肩视角，可直接走动。
+## Godot 4.3 Forward+：PBR 材质（Poly Haven CC0）、SDFGI/SSAO/SSR/Glow/体积雾/ACES。
+## 角色：Quaternius CC0 骨骼模型 + Universal Animation Library 动画（同骨骼重定向）。
+## 任务/存档逻辑复用现有 QuestManager / SaveManager（F5 存位置+任务，F9 读）。
+## 本阶段只验证画面，不做偷电点城玩法。
+
+const CC0 := "res://assets/cc0/"
+var rng := RandomNumberGenerator.new()
+var player: CharacterBody3D
+var camera_rig: Node3D
+var camera: Camera3D
+var anim_player: AnimationPlayer
+var yaw := 0.0
+var pitch := -0.12
+var bob_t := 0.0
+var flicker_lights: Array = []
+var vehicle: Node3D
+var quests := QuestManager.new()
+var saver := SaveManager.new()
+var auto_walk := false ## 录屏/截图用：自动向前走
+var _time := 0.0
+
+func _ready() -> void:
+	rng.seed = 20270101
+	InputSetup.register()
+	_build_environment()
+	_build_alley()
+	_build_player()
+	_build_atmosphere()
+	if "--auto-walk" in OS.get_cmdline_user_args():
+		auto_walk = true
+	if OS.has_feature("editor") or DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+# ---------- 材质 ----------
+func _pbr(slug: String, uv := Vector3.ONE, tint := Color.WHITE,
+		rough_mult := 1.0, metallic := 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	var base := CC0 + "textures/" + slug + "/" + slug
+	m.albedo_texture = load(base + "_diff_1k.jpg")
+	m.albedo_color = tint
+	m.normal_enabled = true
+	m.normal_texture = load(base + "_nor_gl_1k.jpg")
+	m.roughness_texture = load(base + "_rough_1k.jpg")
+	m.roughness = rough_mult
+	m.metallic = metallic
+	m.ao_enabled = true
+	m.ao_texture = load(base + "_arm_1k.jpg")
+	m.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	m.uv1_scale = uv
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	return m
+
+func _emissive(color: Color, energy := 3.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = energy
+	m.roughness = 0.4
+	return m
+
+func _box(parent: Node, size: Vector3, pos: Vector3, mat: Material,
+		rot_y := 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mesh.material = mat
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation.y = rot_y
+	parent.add_child(mi)
+	return mi
+
+func _cyl(parent: Node, radius: float, height: float, pos: Vector3,
+		mat: Material, rot := Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = height
+	mesh.radial_segments = 20
+	mesh.material = mat
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+func _model(slug: String, pos: Vector3, rot_y := 0.0, scale := 1.0) -> Node3D:
+	var scene: PackedScene = load(CC0 + "models/" + slug + "/" + slug + "_1k.gltf")
+	var node: Node3D = scene.instantiate()
+	node.position = pos
+	node.rotation.y = rot_y
+	node.scale = Vector3.ONE * scale
+	add_child(node)
+	return node
+
+func _collider(size: Vector3, pos: Vector3) -> void:
+	var body := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	body.position = pos
+	body.add_child(shape)
+	add_child(body)
+
+# ---------- 环境与光照 ----------
+func _build_environment() -> void:
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.012, 0.02, 0.045)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.16, 0.22, 0.38)
+	env.ambient_light_energy = 0.72
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.05
+	env.glow_enabled = true
+	env.glow_intensity = 0.55
+	env.glow_strength = 1.1
+	env.glow_bloom = 0.08
+	env.ssao_enabled = true
+	env.ssao_radius = 1.4
+	env.ssao_intensity = 1.6
+	env.ssr_enabled = true
+	env.ssr_max_steps = 64
+	env.sdfgi_enabled = true
+	env.sdfgi_use_occlusion = true
+	env.volumetric_fog_enabled = true
+	env.volumetric_fog_density = 0.035
+	env.volumetric_fog_albedo = Color(0.45, 0.58, 0.85)
+	env.volumetric_fog_emission = Color(0.05, 0.08, 0.16)
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.05, 0.08, 0.16)
+	env.fog_density = 0.012
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.12
+	env.adjustment_contrast = 1.06
+	we.environment = env
+	add_child(we)
+	var moon := DirectionalLight3D.new()
+	moon.light_color = Color(0.45, 0.6, 0.95)
+	moon.light_energy = 0.35
+	moon.shadow_enabled = true
+	moon.rotation_degrees = Vector3(-52, -28, 0)
+	add_child(moon)
+	var probe := ReflectionProbe.new()
+	probe.position = Vector3(0, 3.0, -25)
+	probe.size = Vector3(14, 10, 54)
+	probe.intensity = 0.7
+	add_child(probe)
+
+func _omni(pos: Vector3, color: Color, energy: float, range_: float,
+		flicker := false) -> OmniLight3D:
+	var l := OmniLight3D.new()
+	l.position = pos
+	l.light_color = color
+	l.light_energy = energy
+	l.omni_range = range_
+	l.shadow_enabled = false # 性能：仅方向光投射阴影
+	add_child(l)
+	if flicker:
+		flicker_lights.append({"light": l, "base": energy, "seed": rng.randf() * 100.0})
+	return l
+
+# ---------- 窄巷（约50米，沿 -Z 延伸） ----------
+func _build_alley() -> void:
+	var asphalt := _pbr("asphalt_02", Vector3(3, 18, 1), Color(0.55, 0.6, 0.75), 0.32, 0.08)
+	var pavement := _pbr("concrete_pavement_02", Vector3(2, 20, 1), Color(0.7, 0.72, 0.8), 0.45)
+	# 地面：车行道 + 两侧人行道
+	_box(self, Vector3(5.4, 0.1, 52), Vector3(0, -0.05, -25), asphalt)
+	_box(self, Vector3(1.6, 0.22, 52), Vector3(-3.5, 0.02, -25), pavement)
+	_box(self, Vector3(1.6, 0.22, 52), Vector3(3.5, 0.02, -25), pavement)
+	_collider(Vector3(9, 0.2, 54), Vector3(0, -0.1, -25))
+	# 积水（低粗糙度金属面，SSR 反射霓虹）
+	var puddle_mat := StandardMaterial3D.new()
+	puddle_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	puddle_mat.albedo_color = Color(0.18, 0.27, 0.44, 0.88)
+	puddle_mat.albedo_texture = load("res://assets/alley/puddle_mask.png")
+	puddle_mat.roughness = 0.05
+	puddle_mat.metallic = 0.15
+	for spec in [[Vector3(-0.9, 0.015, -8), 3.4], [Vector3(1.1, 0.015, -18), 4.2],
+			[Vector3(-1.3, 0.015, -30), 3.8], [Vector3(0.6, 0.015, -42), 4.8]]:
+		var mi := MeshInstance3D.new()
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(spec[1], spec[1] * 0.78)
+		plane.material = puddle_mat
+		mi.mesh = plane
+		mi.position = spec[0]
+		mi.rotation.y = spec[1]
+		add_child(mi)
+	# 两侧建筑：模块化立面段
+	var wall_mats := [
+		_pbr("brick_wall_02", Vector3(2.2, 2.2, 1), Color(0.62, 0.55, 0.58)),
+		_pbr("concrete_wall_004", Vector3(2.2, 2.2, 1), Color(0.58, 0.62, 0.72)),
+		_pbr("blue_plaster_weathered", Vector3(2.2, 2.2, 1), Color(0.55, 0.62, 0.78)),
+		_pbr("brick_wall_02", Vector3(2.2, 2.2, 1), Color(0.5, 0.48, 0.55)),
+	]
+	var shutter := _pbr("rusty_metal_shutter", Vector3(1.4, 1.4, 1), Color(0.8, 0.78, 0.8), 0.8, 0.35)
+	var corrugated := _pbr("corrugated_iron", Vector3(2, 1, 1), Color(0.6, 0.66, 0.78), 0.6, 0.5)
+	var metal := _pbr("metal_plate", Vector3(1, 1, 1), Color(0.7, 0.74, 0.82), 0.45, 0.7)
+	var neon_colors := [Color(1, 0.25, 0.75), Color(0.15, 0.9, 1), Color(1, 0.55, 0.15),
+		Color(0.4, 1, 0.6), Color(1, 0.3, 0.35)]
+	for side in [-1, 1]:
+		var x: float = 5.6 * side
+		for i in 7:
+			var z: float = -2.0 - i * 7.4
+			var h: float = rng.randf_range(11.0, 17.0)
+			var mat: Material = wall_mats[(i + (1 if side > 0 else 0)) % wall_mats.size()]
+			_box(self, Vector3(2.6, h, 7.4), Vector3(x, h / 2, z - 3.7), mat)
+			_collider(Vector3(2.6, h, 7.4), Vector3(x, h / 2, z - 3.7))
+			var face_x: float = x - 1.32 * side
+			# 窗户：亮/暗混合，带窗框
+			for floor_i in range(1, int(h / 2.9)):
+				for wcol in [-1.8, 0.0, 1.8]:
+					if rng.randf() < 0.24:
+						continue
+					var lit := rng.randf() < 0.42
+					var wy: float = 1.6 + floor_i * 2.9
+					var wz: float = z - 3.7 + wcol
+					_box(self, Vector3(0.08, 1.5, 1.05), Vector3(face_x, wy, wz), metal)
+					var glass := _emissive(Color(1, 0.72, 0.38), 0.95) if lit \
+						else _pbr("metal_plate", Vector3.ONE, Color(0.16, 0.22, 0.36), 0.12, 0.85)
+					_box(self, Vector3(0.05, 1.32, 0.88),
+						Vector3(face_x - 0.03 * side, wy, wz), glass)
+			# 一层：卷帘门 / 店门 / 摊位雨棚
+			var kind := i % 3
+			if kind == 0:
+				_box(self, Vector3(0.1, 2.7, 3.4), Vector3(face_x, 1.35, z - 3.7), shutter)
+			elif kind == 1:
+				_box(self, Vector3(0.1, 2.5, 1.3), Vector3(face_x, 1.25, z - 5.2), metal)
+				_box(self, Vector3(0.06, 1.1, 0.8), Vector3(face_x - 0.04 * side, 1.7, z - 5.2),
+					_emissive(Color(1, 0.8, 0.5), 1.2))
+				var awning := _box(self, Vector3(1.5, 0.06, 3.6),
+					Vector3(face_x - 0.75 * side, 2.75, z - 3.2), corrugated)
+				awning.rotation.z = 0.32 * side
+			else:
+				# 有门框、把手、材质的店门（自发光不过曝）
+				_box(self, Vector3(0.14, 2.75, 1.55), Vector3(face_x, 1.38, z - 3.7), metal)
+				_box(self, Vector3(0.09, 2.55, 1.32),
+					Vector3(face_x - 0.05 * side, 1.28, z - 3.7),
+					_pbr("rusty_metal_shutter", Vector3(0.8, 0.8, 1), Color(0.42, 0.55, 0.62), 0.55, 0.45))
+				_box(self, Vector3(0.05, 0.85, 0.95),
+					Vector3(face_x - 0.11 * side, 1.78, z - 3.7),
+					_emissive(Color(0.38, 0.55, 0.75), 0.32))
+				_box(self, Vector3(0.05, 0.07, 0.95),
+					Vector3(face_x - 0.13 * side, 1.78, z - 3.7), metal)
+				_cyl(self, 0.028, 0.42, Vector3(face_x - 0.16 * side, 1.05, z - 3.18), metal)
+				_box(self, Vector3(0.5, 0.09, 1.7), Vector3(face_x - 0.25 * side, 0.05, z - 3.7), pavement)
+			# 霓虹招牌（竖牌 + 灯管）
+			var sign_files := ["sign_noodle.png", "sign_repair.png", "sign_power.png", "sign_bar.png"]
+			var nc: Color = neon_colors[(i + (2 if side > 0 else 0)) % neon_colors.size()]
+			var sign_pos := Vector3(face_x - 0.45 * side, 4.5, z - 1.6)
+			_box(self, Vector3(0.16, 3.3, 0.85), sign_pos,
+				_pbr("metal_plate", Vector3.ONE, Color(0.12, 0.13, 0.2), 0.5, 0.6))
+			var sign_mat := StandardMaterial3D.new()
+			sign_mat.albedo_texture = load("res://assets/alley/" +
+				sign_files[(i + (1 if side > 0 else 0)) % sign_files.size()])
+			sign_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			sign_mat.albedo_color = Color(1.6, 1.6, 1.6)
+			for face in [-1, 1]:
+				var quad := MeshInstance3D.new()
+				var qm := QuadMesh.new()
+				qm.size = Vector2(0.78, 3.15)
+				qm.material = sign_mat
+				quad.mesh = qm
+				quad.position = sign_pos + Vector3(0, 0, 0.44 * face)
+				quad.rotation.y = 0.0 if face > 0 else PI
+				add_child(quad)
+			_omni(sign_pos + Vector3(-0.8 * side, 0, 0), nc, 2.4, 8.5, i == 2)
+			# 空调外机、管道、电缆
+			if rng.randf() < 0.85:
+				_model("exterior_aircon_unit",
+					Vector3(face_x - 0.35 * side, rng.randf_range(2.8, 5.2), z - rng.randf_range(1.5, 5.5)),
+					PI / 2 if side < 0 else -PI / 2, 1.0)
+			_cyl(self, 0.07, h, Vector3(face_x - 0.12 * side, h / 2, z - 0.4), metal)
+			_cyl(self, 0.045, h * 0.8, Vector3(face_x - 0.22 * side, h * 0.4, z - 6.9), metal)
+	# 横跨电缆（垂线分段圆柱）
+	for spec in [[-7.0, 6.4], [-16.0, 7.2], [-27.0, 6.0], [-39.0, 7.6]]:
+		var prev := Vector3(-4.3, spec[1], spec[0])
+		for s in range(1, 9):
+			var t := s / 8.0
+			var p := Vector3(lerpf(-4.3, 4.3, t), spec[1] - sin(t * PI) * 0.85, spec[0])
+			var mid := (prev + p) / 2
+			var seg := _cyl(self, 0.022, prev.distance_to(p), mid,
+				_pbr("metal_plate", Vector3.ONE, Color(0.08, 0.09, 0.12), 0.7, 0.3))
+			seg.look_at_from_position(mid, p, Vector3.UP)
+			seg.rotate_object_local(Vector3.RIGHT, PI / 2)
+			prev = p
+	# 路灯与暖光
+	for spec in [[-3.6, -10.0], [3.6, -24.0], [-3.6, -38.0]]:
+		var lamp_side := signf(spec[0])
+		_cyl(self, 0.07, 5.2, Vector3(spec[0], 2.6, spec[1]), metal)
+		var arm := _cyl(self, 0.045, 1.5, Vector3(spec[0] - 0.7 * lamp_side, 5.15, spec[1]),
+			metal, Vector3(0, 0, PI / 2))
+		_box(self, Vector3(0.85, 0.09, 0.3), Vector3(spec[0] - 1.35 * lamp_side, 5.08, spec[1]), metal)
+		_box(self, Vector3(0.72, 0.04, 0.22), Vector3(spec[0] - 1.35 * lamp_side, 5.02, spec[1]),
+			_emissive(Color(1, 0.72, 0.4), 4.5))
+		_omni(Vector3(spec[0] - 1.35 * lamp_side, 4.8, spec[1]), Color(1, 0.66, 0.32), 3.2, 11.0)
+	# 地面杂物：纸片、易拉罐、线缆圈
+	var paper := _pbr("concrete_wall_004", Vector3.ONE, Color(0.72, 0.7, 0.66), 0.95)
+	for i in 42:
+		var px := rng.randf_range(-3.4, 3.4)
+		var pz := rng.randf_range(-49, -1)
+		if i % 3 == 0:
+			_cyl(self, 0.035, 0.11, Vector3(px, 0.06, pz), metal, Vector3(PI / 2, 0, rng.randf() * 3))
+		elif i % 3 == 1:
+			_box(self, Vector3(0.32, 0.012, 0.24), Vector3(px, 0.02, pz), paper, rng.randf() * 3)
+		else:
+			var coil := MeshInstance3D.new()
+			var torus := TorusMesh.new()
+			torus.inner_radius = 0.16
+			torus.outer_radius = 0.21
+			torus.material = _pbr("metal_plate", Vector3.ONE, Color(0.1, 0.1, 0.14), 0.7, 0.3)
+			coil.mesh = torus
+			coil.position = Vector3(px, 0.05, pz)
+			coil.rotation.x = PI / 2
+			add_child(coil)
+	# 道具：垃圾袋、箱子、桶、变电箱、摊位
+	_model("trashbag", Vector3(-3.7, 0, -6), 0.4)
+	_model("trashbag", Vector3(-3.3, 0, -6.7), 2.1, 0.85)
+	_model("trashbag", Vector3(3.8, 0, -31), 1.2)
+	_model("plastic_crate_01", Vector3(3.6, 0, -13.5), 0.3)
+	_model("plastic_crate_01", Vector3(3.6, 0.42, -13.5), -0.2)
+	_model("cardboard_box_01", Vector3(-3.6, 0, -20), 0.5)
+	_model("metal_trash_can", Vector3(3.8, 0, -4.5))
+	_model("metal_trash_can", Vector3(-3.8, 0, -34))
+	_model("power_box_01", Vector3(3.9, 0, -45), -PI / 2)
+	_model("utility_box_01", Vector3(-3.9, 0, -27), PI / 2)
+	_model("modular_pipes", Vector3(-3.9, 0, -44), 0.0, 0.45)
+	# 摊位：台面 + 货箱 + 暖灯串
+	var stall_mat := _pbr("corrugated_iron", Vector3(2, 1, 1), Color(0.75, 0.5, 0.45), 0.55, 0.4)
+	_box(self, Vector3(1.1, 0.08, 3.2), Vector3(3.5, 1.02, -20), stall_mat)
+	_box(self, Vector3(1.0, 1.0, 3.0), Vector3(3.55, 0.5, -20),
+		_pbr("concrete_wall_004", Vector3.ONE, Color(0.5, 0.5, 0.55)))
+	var canopy := _box(self, Vector3(1.7, 0.05, 3.6), Vector3(3.35, 2.5, -20), stall_mat)
+	canopy.rotation.z = -0.22
+	for i in 6:
+		_cyl(self, 0.045, 0.07, Vector3(2.75, 2.28 - abs(i - 2.5) * 0.05, -21.4 + i * 0.56),
+			_emissive(Color(1, 0.7, 0.35), 3.4))
+	_omni(Vector3(2.9, 2.1, -20), Color(1, 0.68, 0.36), 2.4, 7.5)
+	# 摊位焦点：大锅、蒸笼、食物串、帘布
+	_cyl(self, 0.42, 0.34, Vector3(3.35, 1.24, -20.9), metal)
+	_cyl(self, 0.38, 0.05, Vector3(3.35, 1.43, -20.9), _emissive(Color(0.95, 0.62, 0.3), 0.7))
+	for level in 3:
+		_cyl(self, 0.3, 0.13, Vector3(3.45, 1.14 + level * 0.14, -19.2),
+			_pbr("corrugated_iron", Vector3.ONE, Color(0.78, 0.66, 0.5), 0.9))
+	for i in 8:
+		var skewer := _cyl(self, 0.012, 0.42, Vector3(3.15, 1.28, -20.5 + i * 0.14),
+			metal, Vector3(0.5, 0, 0.25))
+		_cyl(self, 0.045, 0.09, Vector3(3.12, 1.36, -20.5 + i * 0.14),
+			_emissive(Color(0.9, 0.42, 0.2), 0.55), Vector3(0.5, 0, 0.25))
+	var curtain_mat := _pbr("blue_plaster_weathered", Vector3(2, 1, 1), Color(0.72, 0.3, 0.28), 0.95)
+	for i in 5:
+		_box(self, Vector3(0.03, 0.62, 0.52), Vector3(2.72, 1.95, -21.25 + i * 0.62), curtain_mat)
+	# 变电箱焦点：指示灯、电缆、警示牌
+	_model("utility_box_01", Vector3(3.35, 0, -42.8), -PI / 2, 1.6)
+	_model("power_box_01", Vector3(4.05, 1.85, -42.8), -PI / 2, 2.2)
+	for i in 3:
+		var lamp_color: Color = [Color(0.3, 1, 0.45), Color(1, 0.75, 0.25), Color(1, 0.3, 0.3)][i]
+		_cyl(self, 0.045, 0.05, Vector3(3.78, 2.05 - i * 0.26, -42.8),
+			_emissive(lamp_color, 4.0), Vector3(0, 0, PI / 2))
+	_omni(Vector3(2.4, 1.6, -42.8), Color(0.45, 1, 0.6), 1.5, 5.5, true)
+	for i in 3:
+		var cable := _cyl(self, 0.035, 2.6, Vector3(3.3 - i * 0.18, 0.35, -43.1 - i * 0.3),
+			_pbr("metal_plate", Vector3.ONE, Color(0.08, 0.09, 0.12), 0.7, 0.3),
+			Vector3(PI / 2.4, 0, 0.3 * i))
+	# 巷口远景：高楼剪影 + 亮窗
+	for i in 14:
+		var bx := rng.randf_range(-46, 46)
+		if abs(bx) < 7:
+			continue
+		var bh := rng.randf_range(22, 48)
+		var bz := rng.randf_range(-95, -68)
+		_box(self, Vector3(rng.randf_range(8, 15), bh, 8), Vector3(bx, bh / 2, bz),
+			_pbr("concrete_wall_004", Vector3(3, 6, 1), Color(0.24, 0.28, 0.4)))
+		for w in 26:
+			if rng.randf() < 0.45:
+				_box(self, Vector3(0.7, 0.95, 0.1),
+					Vector3(bx + rng.randf_range(-4.5, 4.5), rng.randf_range(3, bh - 2), bz + 4.06),
+					_emissive(Color(1, 0.78, 0.45) if rng.randf() < 0.7 else Color(0.5, 0.9, 1), 1.5))
+	# 巷尾封口建筑
+	# 巷尾：半开铁门 + 后巷光 + 高楼天际线（不再是平砖墙）
+	_box(self, Vector3(4.6, 5.2, 0.35), Vector3(-3.4, 2.6, -52),
+		_pbr("brick_wall_02", Vector3(2, 2, 1), Color(0.5, 0.48, 0.56)))
+	_box(self, Vector3(4.6, 5.2, 0.35), Vector3(3.4, 2.6, -52),
+		_pbr("brick_wall_02", Vector3(2, 2, 1), Color(0.5, 0.48, 0.56)))
+	var gate := _box(self, Vector3(0.08, 3.4, 2.3), Vector3(-0.55, 1.7, -51.2),
+		_pbr("rusty_metal_shutter", Vector3(1, 1, 1), Color(0.55, 0.6, 0.66), 0.6, 0.5))
+	gate.rotation.y = 0.85
+	_box(self, Vector3(2.4, 3.6, 0.12), Vector3(0.4, 1.8, -53.4),
+		_emissive(Color(0.3, 0.62, 0.85), 0.55))
+	_omni(Vector3(0.2, 2.4, -51.4), Color(0.45, 0.8, 1), 2.6, 10.0)
+	for i in 9:
+		var tx := -34.0 + i * 8.5 + rng.randf_range(-2, 2)
+		var th := rng.randf_range(30, 58)
+		_box(self, Vector3(7, th, 7), Vector3(tx, th / 2, -72 - rng.randf() * 14),
+			_pbr("concrete_wall_004", Vector3(2, 6, 1), Color(0.2, 0.24, 0.36)))
+		_box(self, Vector3(0.22, 2.6, 0.22), Vector3(tx, th + 1.3, -72),
+			_emissive(Color(1, 0.25, 0.3), 3.2))
+	_collider(Vector3(13, 6, 1), Vector3(0, 3, -52.2))
+
+# ---------- 角色与过肩镜头 ----------
+func _build_player() -> void:
+	player = CharacterBody3D.new()
+	player.position = Vector3(0.4, 0.1, -1.5)
+	var shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new() # 仅碰撞体，不可见
+	capsule.radius = 0.34
+	capsule.height = 1.75
+	shape.shape = capsule
+	shape.position.y = 0.9
+	player.add_child(shape)
+	var body: Node3D = load(CC0 + "character/jacket_man.glb").instantiate()
+	body.scale = Vector3.ONE * 0.74
+	player.add_child(body)
+	_recolor_character(body)
+	anim_player = _find_anim_player(body)
+	add_child(player)
+	# 过肩镜头：右肩偏移 + 景深
+	camera_rig = Node3D.new()
+	add_child(camera_rig)
+	var spring := SpringArm3D.new()
+	spring.spring_length = 4.3
+	spring.position = Vector3(0.62, 1.62, 0)
+	camera_rig.add_child(spring)
+	camera = Camera3D.new()
+	camera.fov = 55.0
+	var attrs := CameraAttributesPractical.new()
+	attrs.dof_blur_far_enabled = true
+	attrs.dof_blur_far_distance = 42.0
+	attrs.dof_blur_far_transition = 14.0
+	attrs.dof_blur_near_enabled = true
+	attrs.dof_blur_near_distance = 1.1
+	attrs.dof_blur_near_transition = 0.7
+	attrs.dof_blur_amount = 0.028
+	attrs.exposure_sensitivity = 1.0
+	camera.attributes = attrs
+	spring.add_child(camera)
+	_play_anim("Idle")
+
+func _recolor_character(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mesh := (node as MeshInstance3D).mesh
+		for i in mesh.get_surface_count():
+			var mat := mesh.surface_get_material(i)
+			if mat is StandardMaterial3D:
+				var copy := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				if "Shirt" in copy.resource_name:
+					copy.albedo_color = Color(0.13, 0.3, 0.38)
+				elif "Pants" in copy.resource_name:
+					copy.albedo_color = Color(0.1, 0.12, 0.2)
+				(node as MeshInstance3D).set_surface_override_material(i, copy)
+	for child in node.get_children():
+		_recolor_character(child)
+
+func _play_anim(keyword: String) -> void:
+	if anim_player == null:
+		return
+	for anim_name in anim_player.get_animation_list():
+		if keyword in anim_name and anim_player.current_animation != anim_name:
+			anim_player.play(anim_name, 0.22)
+			return
+
+func _find_anim_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node
+	for child in node.get_children():
+		var found := _find_anim_player(child)
+		if found != null:
+			return found
+	return null
+
+func _find_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node
+	for child in node.get_children():
+		var found := _find_skeleton(child)
+		if found != null:
+			return found
+	return null
+
+# ---------- 雨 / 蒸汽 / 飞行器 ----------
+func _build_atmosphere() -> void:
+	var rain := GPUParticles3D.new()
+	rain.amount = 1800
+	rain.lifetime = 0.9
+	rain.position = Vector3(0, 13, -25)
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(7, 0.5, 27)
+	pm.direction = Vector3(-0.12, -1, 0.03)
+	pm.spread = 2.0
+	pm.initial_velocity_min = 13.0
+	pm.initial_velocity_max = 17.0
+	pm.gravity = Vector3.ZERO
+	pm.scale_min = 0.7
+	pm.scale_max = 1.15
+	rain.process_material = pm
+	var drop := QuadMesh.new()
+	drop.size = Vector2(0.006, 0.3)
+	var drop_mat := StandardMaterial3D.new()
+	drop_mat.albedo_color = Color(0.62, 0.78, 1.0, 0.22)
+	drop_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	drop_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	drop_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	drop.material = drop_mat
+	rain.draw_pass_1 = drop
+	add_child(rain)
+	# 蒸汽
+	for pos in [Vector3(-3.4, 0.3, -17), Vector3(3.5, 0.3, -36)]:
+		var steam := GPUParticles3D.new()
+		steam.amount = 42
+		steam.lifetime = 3.2
+		steam.position = pos
+		var sm := ParticleProcessMaterial.new()
+		sm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+		sm.emission_sphere_radius = 0.35
+		sm.direction = Vector3(0.15, 1, 0)
+		sm.spread = 16.0
+		sm.initial_velocity_min = 0.55
+		sm.initial_velocity_max = 1.0
+		sm.gravity = Vector3(0, 0.22, 0)
+		sm.scale_min = 0.7
+		sm.scale_max = 1.6
+		sm.color = Color(0.75, 0.82, 0.95, 0.07)
+		steam.process_material = sm
+		var puff := QuadMesh.new()
+		puff.size = Vector2(1.15, 1.15)
+		var puff_mat := StandardMaterial3D.new()
+		puff_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		puff_mat.albedo_color = Color(0.78, 0.85, 0.98, 0.34)
+		puff_mat.albedo_texture = load("res://assets/alley/steam_soft.png")
+		puff_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		puff_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		puff_mat.no_depth_test = false
+		puff.material = puff_mat
+		steam.draw_pass_1 = puff
+		add_child(steam)
+	# 远处飞行器
+	vehicle = Node3D.new()
+	var hull := _box(vehicle, Vector3(3.6, 0.55, 1.1), Vector3.ZERO,
+		_pbr("metal_plate", Vector3.ONE, Color(0.3, 0.36, 0.5), 0.35, 0.8))
+	hull.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(vehicle, Vector3(0.5, 0.18, 0.3), Vector3(1.9, 0, 0), _emissive(Color(1, 0.3, 0.3), 5.0))
+	_box(vehicle, Vector3(0.5, 0.18, 0.3), Vector3(-1.9, 0, 0), _emissive(Color(0.3, 0.9, 1), 5.0))
+	vehicle.position = Vector3(-38, 27, -78)
+	add_child(vehicle)
+
+# ---------- 输入 / 移动 / 存档复用 ----------
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		yaw -= event.relative.x * 0.0026
+		pitch = clampf(pitch - event.relative.y * 0.0022, -0.62, 0.5)
+	if event.is_action_pressed("close_ui"):
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if event.is_action_pressed("save_game"):
+		saver.save_game({"alley3d_pos": [player.position.x, player.position.y, player.position.z],
+			"quests": quests.to_dict()})
+	if event.is_action_pressed("load_game"):
+		var state := saver.load_game()
+		if state.has("alley3d_pos"):
+			var p: Array = state["alley3d_pos"]
+			player.position = Vector3(p[0], p[1], p[2])
+		if state.has("quests"):
+			quests.from_dict(state["quests"])
+
+func _physics_process(delta: float) -> void:
+	_time += delta
+	var input_dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if auto_walk:
+		input_dir = Vector2(0, -1)
+	var running := Input.is_action_pressed("run") or auto_walk
+	var speed := 4.6 if running else 2.1
+	var basis_yaw := Basis(Vector3.UP, yaw)
+	var dir := (basis_yaw * Vector3(input_dir.x, 0, input_dir.y))
+	if dir.length() > 0.01:
+		dir = dir.normalized()
+		var target_yaw := atan2(dir.x, dir.z)
+		player.rotation.y = lerp_angle(player.rotation.y, target_yaw, delta * 10.0)
+	player.velocity.x = dir.x * speed * input_dir.length()
+	player.velocity.z = dir.z * speed * input_dir.length()
+	player.velocity.y -= 18.0 * delta
+	player.move_and_slide()
+	player.position.x = clampf(player.position.x, -3.9, 3.9)
+	player.position.z = clampf(player.position.z, -50.5, 1.5)
+	# 动画状态
+	var h_speed := Vector2(player.velocity.x, player.velocity.z).length()
+	var want := "Idle"
+	if h_speed > 3.4:
+		want = "Run"
+	elif h_speed > 0.25:
+		want = "Walk"
+	_play_anim(want)
+	# 过肩镜头跟随 + 轻微晃动
+	bob_t += delta * (2.2 + h_speed * 1.5)
+	var bob := sin(bob_t) * 0.016 * clampf(h_speed / 3.0, 0.0, 1.0)
+	camera_rig.position = player.position + Vector3(0, bob, 0)
+	camera_rig.rotation = Vector3(pitch, yaw, sin(_time * 0.6) * 0.0022)
+	# 灯管闪烁与飞行器
+	for entry in flicker_lights:
+		var n := sin(_time * 47.0 + entry["seed"]) * sin(_time * 13.7 + entry["seed"])
+		(entry["light"] as OmniLight3D).light_energy = entry["base"] * (0.55 if n > 0.86 else 1.0)
+	if vehicle != null:
+		vehicle.position.x += delta * 7.5
+		if vehicle.position.x > 46.0:
+			vehicle.position.x = -46.0

@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://neonalley3d"]
+
+[ext_resource type="Script" path="res://scenes/alley3d/alley.gd" id="1_alley"]
+
+[node name="Alley3D" type="Node3D"]
+script = ExtResource("1_alley")

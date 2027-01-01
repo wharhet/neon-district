@@ -1,0 +1,11 @@
+0 asphalt
+1 asphalt_wet
+2 sidewalk
+3 crosswalk
+4 wall_dark
+5 wall_lit
+6 window_dark
+7 window_lit
+8 roof
+9 puddle
+10 manhole
