@@ -6,7 +6,8 @@ extends Node3D
 ## 玩法：佣兵委托《带她回家》第一步（潜行+强攻），见 mission.gd。
 
 const CC0 := "res://assets/cc0/"
-const BUILD_VERSION := "f84b9c2" # 构建基线提交号（最终提交见交付说明）
+## 版本号由打包脚本 tools/build_apk.sh 从 git 提交号自动写入 version.txt，禁止手写。
+var BUILD_VERSION := "dev"
 var is_android := OS.get_name() == "Android"
 var _mobile_light_count := 0
 var rng := RandomNumberGenerator.new()
@@ -39,6 +40,8 @@ var _dyn_t := 0.0
 
 func _ready() -> void:
 	rng.seed = 20270101
+	if FileAccess.file_exists("res://version.txt"):
+		BUILD_VERSION = FileAccess.get_file_as_string("res://version.txt").strip_edges()
 	Engine.max_fps = 60
 	InputSetup.register()
 	_build_environment()
@@ -53,6 +56,8 @@ func _ready() -> void:
 	mission = load("res://scenes/alley3d/mission.gd").new()
 	add_child(mission)
 	mission.setup(self)
+	if is_android:
+		_optimize_mobile()
 	if OS.has_feature("editor") or DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -67,7 +72,8 @@ func _pbr(slug: String, uv := Vector3.ONE, tint := Color.WHITE,
 	m.normal_texture = load(base + "_nor_gl_1k.jpg")
 	m.roughness_texture = load(base + "_rough_1k.jpg")
 	m.roughness = rough_mult
-	m.metallic = metallic
+	# Compatibility 无反射探针：高金属度材质会变纯黑，安卓压低金属度靠漫反射显色
+	m.metallic = metallic * 0.2 if is_android else metallic
 	m.ao_enabled = true
 	m.ao_texture = load(base + "_arm_1k.jpg")
 	m.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
@@ -103,7 +109,7 @@ func _cyl(parent: Node, radius: float, height: float, pos: Vector3,
 	mesh.top_radius = radius
 	mesh.bottom_radius = radius
 	mesh.height = height
-	mesh.radial_segments = 20
+	mesh.radial_segments = 10 if is_android else 20 # 安卓圆柱减面一半
 	mesh.material = mat
 	mi.mesh = mesh
 	mi.position = pos
@@ -244,15 +250,15 @@ func _build_environment() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.004, 0.006, 0.016) # 深色背景，任何角度不露蓝虚空
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.16, 0.22, 0.38)
-	env.ambient_light_energy = 1.05 if is_android else 0.72 # 安卓实时灯≤4，环境光补偿（烘焙感）
+	env.ambient_light_color = Color(0.32, 0.42, 0.66) if is_android else Color(0.16, 0.22, 0.38)
+	env.ambient_light_energy = 1.35 if is_android else 0.72 # 安卓实时灯≤4，环境光补偿防大片纯黑
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.05
-	env.glow_enabled = true
+	env.glow_enabled = not is_android # 安卓关 Glow 后处理，霓虹靠自发光材质本身
 	env.glow_intensity = 0.55
 	env.glow_strength = 1.1
 	env.glow_bloom = 0.08
-	var fwd: bool = OS.get_name() != "Android" # Android 走 Mobile 渲染器，关贵效果
+	var fwd: bool = not is_android # Android 走 Compatibility 渲染器，关贵效果
 	env.ssao_enabled = fwd
 	env.ssao_radius = 1.4
 	env.ssao_intensity = 1.6
@@ -265,7 +271,7 @@ func _build_environment() -> void:
 	env.volumetric_fog_albedo = Color(0.45, 0.58, 0.85)
 	env.volumetric_fog_emission = Color(0.05, 0.08, 0.16)
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.05, 0.08, 0.16)
+	env.fog_light_color = Color(0.10, 0.15, 0.28) if is_android else Color(0.05, 0.08, 0.16)
 	env.fog_density = 0.012
 	env.adjustment_enabled = true
 	env.adjustment_saturation = 1.12
@@ -275,7 +281,7 @@ func _build_environment() -> void:
 	var moon := DirectionalLight3D.new()
 	moon.light_color = Color(0.45, 0.6, 0.95)
 	moon.light_energy = 0.35
-	moon.shadow_enabled = true
+	moon.shadow_enabled = not is_android # 安卓关阴影pass：省一整遍绘制，夜景靠环境光/自发光
 	moon.rotation_degrees = Vector3(-52, -28, 0)
 	add_child(moon)
 	if is_android:
@@ -653,7 +659,8 @@ func _build_alley() -> void:
 # ---------- 角色与过肩镜头 ----------
 func _build_boundary() -> void:
 	# 封边界：入口后墙+两侧远景剪影楼+街尾后排高楼，任何镜头角度不露虚空
-	var dark := _pbr("concrete_wall_004", Vector3(4, 4, 1), Color(0.16, 0.19, 0.28))
+	var dark := _pbr("concrete_wall_004", Vector3(4, 4, 1),
+		Color(0.34, 0.40, 0.58) if is_android else Color(0.16, 0.19, 0.28))
 	_box(self, Vector3(30, 26, 2), Vector3(0, 13, 7.5), dark) # 入口后方楼体
 	for sx in [-1, 1]:
 		_box(self, Vector3(3, 34, 90), Vector3(17.0 * sx, 17, -28), dark) # 两侧远景楼排
@@ -681,6 +688,366 @@ func _apply_visibility_ranges(node: Node) -> void:
 				mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	for child in node.get_children():
 		_apply_visibility_ranges(child)
+
+func _mat_key(mat: Material) -> String:
+	if mat == null:
+		return "null"
+	if not (mat is StandardMaterial3D):
+		return str(mat.get_instance_id())
+	var m := mat as StandardMaterial3D
+	var tex := func(t: Texture2D) -> String:
+		return t.resource_path if t != null else ""
+	var qc := func(c: Color) -> String: # 颜色量化归组，夜景下细微色差可接受
+		return "%d,%d,%d,%d" % [roundi(c.r * 3), roundi(c.g * 3),
+			roundi(c.b * 3), roundi(c.a * 3)]
+	return "|".join([
+		qc.call(m.albedo_color), tex.call(m.albedo_texture),
+		tex.call(m.normal_texture), tex.call(m.roughness_texture),
+		tex.call(m.ao_texture), str(roundi(m.metallic * 5)),
+		str(roundi(m.roughness * 5)),
+		str(m.emission_enabled), qc.call(m.emission),
+		str(roundi(m.emission_energy_multiplier)), str(m.uv1_scale),
+		str(m.transparency), str(m.shading_mode), str(m.cull_mode),
+		str(m.vertex_color_use_as_albedo), str(m.billboard_mode),
+		str(m.no_depth_test), str(m.albedo_texture_force_srgb)])
+
+var _skinned_decimate_cache := {}
+func _decimate_skinned(root_node: Node) -> void:
+	## 蒙皮网格顶点聚类减面（保留代表顶点骨骼/权重），57k 角色压到约 1/3。
+	var stack: Array = [root_node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh == null or not (mi.get_node_or_null(mi.skeleton) is Skeleton3D):
+				continue
+			if _skinned_decimate_cache.has(mi.mesh.get_instance_id()):
+				mi.mesh = _skinned_decimate_cache[mi.mesh.get_instance_id()]
+				continue
+			var cell := 0.04
+			var out := ArrayMesh.new()
+			for s in mi.mesh.get_surface_count():
+				var arr := mi.mesh.surface_get_arrays(s)
+				var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+				var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+				var remap := {}
+				var vmap := PackedInt32Array()
+				vmap.resize(verts.size())
+				var keep: Array = []
+				for i in verts.size():
+					var k := Vector3i((verts[i] / cell).floor())
+					if remap.has(k):
+						vmap[i] = remap[k]
+					else:
+						remap[k] = keep.size()
+						vmap[i] = keep.size()
+						keep.append(i)
+				var na := []
+				na.resize(Mesh.ARRAY_MAX)
+				for slot in Mesh.ARRAY_MAX:
+					if arr[slot] == null or slot == Mesh.ARRAY_INDEX:
+						continue
+					var src_arr = arr[slot]
+					var per_vert: int = src_arr.size() / verts.size()
+					var dst = src_arr.duplicate()
+					dst.resize(keep.size() * per_vert)
+					for j in keep.size():
+						for t in per_vert:
+							dst[j * per_vert + t] = src_arr[keep[j] * per_vert + t]
+					na[slot] = dst
+				var ni := PackedInt32Array()
+				for t in range(0, idx.size(), 3):
+					var a := vmap[idx[t]]
+					var b := vmap[idx[t + 1]]
+					var c := vmap[idx[t + 2]]
+					if a != b and b != c and a != c:
+						ni.append_array([a, b, c])
+				na[Mesh.ARRAY_INDEX] = ni
+				out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, na)
+				out.surface_set_material(s, mi.mesh.surface_get_material(s))
+			_skinned_decimate_cache[mi.mesh.get_instance_id()] = out
+			mi.mesh = out
+
+func _merge_skinned(root_node: Node) -> void:
+	## 蒙皮角色表面按材质合并，减少每角色绘制调用（保留骨骼/权重）。
+	var groups := {}
+	var stack: Array = [root_node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh != null and mi.get_node_or_null(mi.skeleton) is Skeleton3D:
+				for s in mi.mesh.get_surface_count():
+					var mat: Material = mi.get_surface_override_material(s)
+					if mat == null:
+						mat = mi.mesh.surface_get_material(s)
+					var key := _mat_key(mat)
+					if not groups.has(key):
+						groups[key] = {"mat": mat, "mi": mi, "surfaces": []}
+					groups[key]["surfaces"].append([mi, s])
+	for key in groups:
+		var g: Dictionary = groups[key]
+		if g["surfaces"].size() < 2:
+			continue
+		var combined := []
+		combined.resize(Mesh.ARRAY_MAX)
+		var vert_offset := 0
+		for entry in g["surfaces"]:
+			var src_mi := entry[0] as MeshInstance3D
+			var arr := src_mi.mesh.surface_get_arrays(entry[1])
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			for slot in Mesh.ARRAY_MAX:
+				if arr[slot] == null:
+					continue
+				if slot == Mesh.ARRAY_INDEX:
+					var idx: PackedInt32Array = arr[slot].duplicate()
+					for i in idx.size():
+						idx[i] += vert_offset
+					if combined[slot] == null:
+						combined[slot] = idx
+					else:
+						combined[slot].append_array(idx)
+				elif combined[slot] == null:
+					combined[slot] = arr[slot].duplicate()
+				else:
+					combined[slot].append_array(arr[slot])
+			vert_offset += verts.size()
+			src_mi.visible = false
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, combined)
+		mesh.surface_set_material(0, g["mat"])
+		var first := g["mi"] as MeshInstance3D
+		var merged := MeshInstance3D.new()
+		merged.mesh = mesh
+		merged.transform = first.transform
+		first.get_parent().add_child(merged)
+		merged.skeleton = merged.get_path_to(first.get_node(first.skeleton))
+		merged.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		merged.visibility_range_end = 40.0
+		merged.visibility_range_end_margin = 4.0
+
+func _optimize_mobile() -> void:
+	## 安卓性能合批：静态基础几何按材质合并为单个网格；重复模型用 MultiMesh；
+	## 高面数道具/远处角色加远处剔除；激进 LOD 阈值。目标一帧 ≤30万面/≤300绘制。
+	get_viewport().mesh_lod_threshold = 20.0
+	var moving: Array = [player, vehicle]
+	if mission != null:
+		moving.append_array([mission.client, mission.hostage, mission.drone])
+		moving.append_array(mission.enemies)
+	_merge_skinned(player)
+	if mission != null:
+		# NPC/敌人/人质先蒙皮减面再合并表面：面数与绘制一起降，玩家保持原精度
+		var npcs: Array = [mission.client, mission.hostage]
+		npcs.append_array(mission.enemies)
+		for root_node in npcs:
+			if root_node != null:
+				_decimate_skinned(root_node)
+				_merge_skinned(root_node)
+	var merge_groups := {} # material -> SurfaceTool
+	var mm_groups := {} # key -> {mesh, mats, transforms}
+	var stack: Array = [self]
+	var statics: Array = []
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D:
+			statics.append(n)
+	for mi in statics:
+		var node := mi as MeshInstance3D
+		if node.mesh == null:
+			continue
+		if node.get_node_or_null(node.skeleton) is Skeleton3D:
+			# 蒙皮角色不合批；远处角色剔除
+			if not (player != null and player.is_ancestor_of(node)):
+				node.visibility_range_end = 40.0
+				node.visibility_range_end_margin = 4.0
+			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			continue
+		var skip := false
+		var anc: Node = node
+		while anc != null and anc != self:
+			if anc in moving or anc is CharacterBody3D:
+				skip = true
+				break
+			anc = anc.get_parent()
+		if skip:
+			# 远处角色剔除：敌人/人质/委托人 40 米外不绘制（雾中不可见）
+			if node.get_parent() != player and not (player != null and player.is_ancestor_of(node)):
+				node.visibility_range_end = 40.0
+				node.visibility_range_end_margin = 4.0
+			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			continue
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if node.mesh is PrimitiveMesh:
+			var mat: Material = node.get_surface_override_material(0)
+			if mat == null:
+				mat = node.mesh.surface_get_material(0)
+			var mkey := _mat_key(mat) # 同参数材质合为一组，避免材质实例碎片化
+			if not merge_groups.has(mkey):
+				var st := SurfaceTool.new()
+				st.begin(Mesh.PRIMITIVE_TRIANGLES)
+				merge_groups[mkey] = {"st": st, "mat": mat}
+			merge_groups[mkey]["st"].append_from(node.mesh, 0, node.global_transform)
+			node.visible = false
+		else:
+			# 模型：按网格+材质分组 MultiMesh；单例高面数道具加远处剔除
+			var mats: Array = []
+			for s in node.mesh.get_surface_count():
+				var m: Material = node.get_surface_override_material(s)
+				mats.append(_mat_key(m) if m != null else "0")
+			var key := str(node.mesh.get_instance_id()) + "|" + str(mats)
+			if not mm_groups.has(key):
+				mm_groups[key] = {"mesh": node.mesh, "node": node, "transforms": []}
+			mm_groups[key]["transforms"].append(node.global_transform)
+			node.visible = false
+	for key in mm_groups:
+		var g: Dictionary = mm_groups[key]
+		var transforms: Array = g["transforms"]
+		var src := g["node"] as MeshInstance3D
+		var mesh: Mesh = _decimate(g["mesh"]) # 高面数道具减面（顶点聚类）
+		if transforms.size() == 1:
+			# 单例模型减面后烘进静态合批（按材质），不再单独绘制
+			for s in mesh.get_surface_count():
+				var mat: Material = src.get_surface_override_material(s)
+				if mat == null:
+					mat = mesh.surface_get_material(s)
+				var mkey := _mat_key(mat)
+				if not merge_groups.has(mkey):
+					var st := SurfaceTool.new()
+					st.begin(Mesh.PRIMITIVE_TRIANGLES)
+					merge_groups[mkey] = {"st": st, "mat": mat}
+				merge_groups[mkey]["st"].append_from(mesh, s, transforms[0])
+			continue
+		# MultiMeshInstance 无逐面材质覆盖：把覆盖材质烘进网格副本
+		var has_override := false
+		for s in src.mesh.get_surface_count():
+			if src.get_surface_override_material(s) != null:
+				has_override = true
+		if has_override:
+			mesh = mesh.duplicate()
+			for s in src.mesh.get_surface_count():
+				var om: Material = src.get_surface_override_material(s)
+				if om != null:
+					mesh.surface_set_material(s, om)
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.instance_count = transforms.size()
+		for i in transforms.size():
+			mm.set_instance_transform(i, transforms[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.custom_aabb = AABB(Vector3(-30, -2, -110), Vector3(60, 45, 125))
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mmi)
+	for mkey in merge_groups:
+		var merged := MeshInstance3D.new()
+		merged.mesh = merge_groups[mkey]["st"].commit()
+		merged.set_surface_override_material(0, merge_groups[mkey]["mat"])
+		merged.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(merged)
+	# 无人机/远景飞行器零件按材质合并（整体移动，相对静止）
+	if mission != null and mission.drone != null:
+		_merge_primitives_under(mission.drone)
+	if vehicle != null:
+		_merge_primitives_under(vehicle)
+
+func _merge_primitives_under(root_node: Node3D) -> void:
+	var groups := {}
+	var stack: Array = [root_node]
+	var parts: Array = []
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D and n.visible:
+			parts.append(n)
+	for mi in parts:
+		var node := mi as MeshInstance3D
+		if node.mesh == null or not (node.mesh is PrimitiveMesh):
+			continue
+		var mat: Material = node.get_surface_override_material(0)
+		if mat == null:
+			mat = node.mesh.surface_get_material(0)
+		var mkey := _mat_key(mat)
+		if not groups.has(mkey):
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			groups[mkey] = {"st": st, "mat": mat}
+		var local: Transform3D = root_node.global_transform.affine_inverse() \
+			* node.global_transform
+		groups[mkey]["st"].append_from(node.mesh, 0, local)
+		node.visible = false
+	for mkey in groups:
+		var merged := MeshInstance3D.new()
+		merged.mesh = groups[mkey]["st"].commit()
+		merged.set_surface_override_material(0, groups[mkey]["mat"])
+		merged.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root_node.add_child(merged)
+
+var _decimate_cache := {}
+func _decimate(mesh: Mesh) -> Mesh:
+	## 顶点聚类减面：网格吸附合并顶点，>2500 面的静态道具压到约 1/6。
+	if _decimate_cache.has(mesh.get_instance_id()):
+		return _decimate_cache[mesh.get_instance_id()]
+	var total := 0
+	for s in mesh.get_surface_count():
+		var idx: PackedInt32Array = mesh.surface_get_arrays(s)[Mesh.ARRAY_INDEX]
+		total += idx.size() / 3
+	if total <= 2500:
+		_decimate_cache[mesh.get_instance_id()] = mesh
+		return mesh
+	var aabb := mesh.get_aabb()
+	var cell: float = maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) / 20.0
+	var out := ArrayMesh.new()
+	for s in mesh.get_surface_count():
+		var arr := mesh.surface_get_arrays(s)
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+		var uvs: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
+		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+		if idx.is_empty():
+			idx.resize(verts.size())
+			for i in verts.size():
+				idx[i] = i
+		var remap := {}
+		var nv := PackedVector3Array()
+		var nn := PackedVector3Array()
+		var nu := PackedVector2Array()
+		var vmap := PackedInt32Array()
+		vmap.resize(verts.size())
+		for i in verts.size():
+			var k := Vector3i((verts[i] / cell).floor())
+			if remap.has(k):
+				vmap[i] = remap[k]
+			else:
+				remap[k] = nv.size()
+				vmap[i] = nv.size()
+				nv.append(verts[i])
+				nn.append(norms[i] if i < norms.size() else Vector3.UP)
+				nu.append(uvs[i] if i < uvs.size() else Vector2.ZERO)
+		var ni := PackedInt32Array()
+		for t in range(0, idx.size(), 3):
+			var a := vmap[idx[t]]
+			var b := vmap[idx[t + 1]]
+			var c := vmap[idx[t + 2]]
+			if a != b and b != c and a != c:
+				ni.append_array([a, b, c])
+		var na := []
+		na.resize(Mesh.ARRAY_MAX)
+		na[Mesh.ARRAY_VERTEX] = nv
+		na[Mesh.ARRAY_NORMAL] = nn
+		na[Mesh.ARRAY_TEX_UV] = nu
+		na[Mesh.ARRAY_INDEX] = ni
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, na)
+		out.surface_set_material(s, mesh.surface_get_material(s))
+	_decimate_cache[mesh.get_instance_id()] = out
+	return out
 
 func _build_player() -> void:
 	player = CharacterBody3D.new()

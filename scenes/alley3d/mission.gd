@@ -251,9 +251,15 @@ func _build_hud() -> void:
 	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	# 对话面板
 	dialogue_panel = PanelContainer.new()
-	dialogue_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	dialogue_panel.position = Vector2(-560, -430)
-	dialogue_panel.size = Vector2(1120, 400)
+	# 锚点钳制在屏幕内：左右各留 4% 边距，底部留 3%，高度最多占屏 42%
+	dialogue_panel.anchor_left = 0.04
+	dialogue_panel.anchor_right = 0.96
+	dialogue_panel.anchor_top = 0.55
+	dialogue_panel.anchor_bottom = 0.97
+	dialogue_panel.offset_left = 0
+	dialogue_panel.offset_right = 0
+	dialogue_panel.offset_top = 0
+	dialogue_panel.offset_bottom = 0
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.02, 0.04, 0.09, 0.93)
 	style.border_color = Color(0.25, 0.85, 0.95)
@@ -261,9 +267,13 @@ func _build_hud() -> void:
 	style.set_corner_radius_all(10)
 	style.set_content_margin_all(22)
 	dialogue_panel.add_theme_stylebox_override("panel", style)
+	var scroll := ScrollContainer.new() # 内容超出面板时可滚动，不溢出屏幕
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	dialogue_panel.add_child(scroll)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 10)
-	dialogue_panel.add_child(vbox)
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(vbox)
 	dialogue_name = _label(vbox, "", Vector2.ZERO, 24, Color(0.55, 0.95, 1.0))
 	dialogue_text = _label(vbox, "", Vector2.ZERO, 23)
 	dialogue_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

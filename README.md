@@ -91,3 +91,7 @@ godot --headless --path . --quit-after 300               # 主场景启动无报
   信用点可解锁第二义体「皮下护甲」（受击 -30%，700 点，找沈亦舟装）。
 - 触屏：方向/射击/互动/冲刺/蹲行按钮（触摸设备或首次触摸后显示），未经真机验证手感。
 - 集成测试（真实输入事件，两条路线）：`godot --headless --path . res://tests/mission_scene.tscn`
+
+## 安卓打包
+`bash tools/build_apk.sh`：版本号从 git 提交号自动生成写入 version.txt（游戏内左上角显示），再导出 APK 到 `../../your_files/neon-district.apk`。禁止手写版本号。
+性能探针：`tools/perf_probe.tscn`（Compatibility 渲染三机位测三角面/绘制调用）。
