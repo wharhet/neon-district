@@ -142,7 +142,7 @@ func _ready() -> void:
 			if e.is_down():
 				break
 			# 躲掩体后等警戒消退，再摸到目标背后击倒（模拟等巡逻空档）
-			alley.player.position = Vector3(3.4, 0.1, -31.5)
+			alley.player.position = Vector3(0, 0.1, -20.0) # 躲藏点：守卫/无人机视野外（旧点 -31.5 在守卫视野内）
 			for w in 40:
 				await _wait(0.25)
 				var meter: float = mission.drone_detect
@@ -198,6 +198,79 @@ func _ready() -> void:
 	_check("强攻路线解救人质", mission.stage == 2)
 	await _escort_and_settle()
 	_check("强攻路线打通结算", mission.stage == 3)
+	# ---------- 路线三：被发现 -> 脱离 -> 搜索 -> 回巡逻 -> 再潜行 ----------
+	await _new_alley()
+	await _accept_mission()
+	var g3: CharacterBody3D = mission.enemies[0]
+	var f3: Vector3 = g3.global_transform.basis.z
+	alley.player.position = g3.global_position + f3 * 5.0 + Vector3(0, 0.05, 0)
+	for w in 40:
+		await _wait(0.25)
+		if g3.state == "combat":
+			break
+	_check("被发现进入战斗", g3.state == "combat" and mission.stats["detected"])
+	alley.player.position = Vector3(0, 0.1, -18.0) # 脱离视野躲藏
+	await _tap(KEY_X) # 蹲行
+	var saw_search := false
+	for w in 80:
+		await _wait(0.5)
+		if g3.state == "search":
+			saw_search = true
+		if g3.state == "patrol":
+			break
+	_check("丢失视野8秒后搜索最后位置", saw_search)
+	_check("搜不到回到巡逻（仇恨回落）", g3.state == "patrol" and g3.detect_meter < 0.1)
+	var f3b: Vector3 = g3.global_transform.basis.z
+	alley.player.position = g3.global_position - f3b * 1.15 + Vector3(0, 0.05, 0)
+	await get_tree().physics_frame
+	await _tap(KEY_F)
+	_check("回巡逻后可重新潜行击倒", g3.state == "ko")
+	await _tap(KEY_X)
+	# ---------- 路线四：读档复活敌人 + 倒地不挡子弹 ----------
+	await _new_alley()
+	await _accept_mission()
+	var g4: CharacterBody3D = mission.enemies[0]
+	var g4b: CharacterBody3D = mission.enemies[1]
+	var saved_pos: Vector3 = g4.global_position
+	await _tap(KEY_F5) # 存档时敌人活着
+	alley.player.position = Vector3(g4.global_position.x, 0.1, g4.global_position.z + 7.0)
+	await _turn_to(0.0)
+	await get_tree().physics_frame
+	await _click()
+	await _click()
+	_check("读档测试前击杀守卫", g4.state == "dead")
+	_check("倒地敌人碰撞层已关闭", not g4.get_collision_layer_value(3))
+	# 把另一名守卫放到尸体正后方，射击应穿过尸体命中
+	g4.position = Vector3(0, 0.1, -30.0) # 开阔处，避免掩体挡线
+	g4b.position = Vector3(0, 0.1, -32.0)
+	g4b.state = "patrol" # 原地站定，避免横移使站位不确定
+	g4b.patrol_points = [Vector3(0, 0.1, -32.0)]
+	g4b.detect_meter = 0.0
+	alley.player.position = Vector3(0, 0.1, -25.0)
+	alley.pitch = 0.0
+	await _turn_to(0.0)
+	await get_tree().physics_frame
+	for shot in 6: # 守卫横移中，每枪前复位站位
+		g4b.position = Vector3(0, 0.1, -32.0)
+		g4b.velocity = Vector3.ZERO
+		alley.pitch = 0.0
+		await _click()
+		if g4b.hp < g4b.max_hp:
+			break
+	_check("倒地敌人不挡子弹（命中其后守卫）", g4b.hp < g4b.max_hp)
+	await _tap(KEY_F9) # 读档复活
+	await get_tree().physics_frame
+	_check("读档复活敌人（存活+满血）", not g4.is_down() and g4.hp == g4.max_hp)
+	_check("读档恢复敌人位置", g4.global_position.distance_to(saved_pos) < 1.5)
+	_check("读档恢复敌人碰撞", g4.get_collision_layer_value(3))
+	_check("读档恢复无人机存活+碰撞", mission.drone_state == "patrol"
+		and (mission.drone.get_meta("area") as Area3D).collision_layer == 4)
+	await _tap(KEY_X) # 蹲行摸背后
+	var f4: Vector3 = g4.global_transform.basis.z
+	alley.player.position = g4.global_position - f4 * 1.15 + Vector3(0, 0.05, 0)
+	await get_tree().physics_frame
+	await _tap(KEY_F)
+	_check("读档复活后可潜行击倒", g4.state == "ko")
 	print("----")
 	print("结果：%d 通过，%d 失败" % [_passed, _failed])
 	get_tree().quit(1 if _failed > 0 else 0)

@@ -494,9 +494,10 @@ func _shoot() -> void:
 	query.collide_with_areas = true
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	var end := from + dir * 60.0
+	# 相机射线未命中敌人时，用眼位平行射线判定（收敛射线会擦胶囊边缘导致命中不稳定）
 	if hit.is_empty() or not (hit["collider"] is CharacterBody3D):
 		var eye: Vector3 = alley.player.global_position + Vector3(0, 1.4, 0)
-		var q2 := PhysicsRayQueryParameters3D.create(eye, end, 4, [alley.player.get_rid()])
+		var q2 := PhysicsRayQueryParameters3D.create(eye, eye + dir * 60.0, 4, [alley.player.get_rid()])
 		q2.collide_with_areas = true
 		var hit2 := get_world_3d().direct_space_state.intersect_ray(q2)
 		if not hit2.is_empty():
@@ -511,6 +512,7 @@ func _shoot() -> void:
 			drone_hp -= 34.0
 			if drone_hp <= 0.0:
 				drone_state = "down"
+				(drone.get_meta("area") as Area3D).collision_layer = 0
 				stats["kills"] += 1
 				_toast("无人机坠毁")
 			else:
@@ -618,6 +620,7 @@ func _reset_mission() -> void:
 	drone_fall = 0.0
 	drone.position = Vector3(0, 3.4, -42)
 	drone.rotation = Vector3.ZERO
+	(drone.get_meta("area") as Area3D).collision_layer = 4
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -751,16 +754,17 @@ func _update_hostage(delta: float) -> void:
 	var to := player.global_position - hostage.global_position
 	to.y = 0
 	var dist := to.length()
-	if dist > 20.0:
+	if dist > 14.0:
 		hostage.global_position = player.global_position + Vector3(1.2, 0, 1.2) # 防卡死跟上
 		return
 	var speed := 0.0
-	if dist > 2.3:
-		speed = 4.4 if dist > 6.0 else 2.6
+	if dist > 1.6:
+		# 速度随距离自适应且高于玩家奔跑 4.6，避免越落越远/跟随判定偶发失败
+		speed = clampf(dist * 1.4, 2.8, 5.4)
 		hostage.global_position += to.normalized() * speed * delta
 		hostage.rotation.y = lerp_angle(hostage.rotation.y, atan2(to.x, to.z), delta * 8.0)
 	var want := "Idle"
-	if speed > 3.4:
+	if speed > 3.2:
 		want = "Run"
 	elif speed > 0.2:
 		want = "Walk"
@@ -810,9 +814,20 @@ func _update_hud(delta: float) -> void:
 func to_dict() -> Dictionary:
 	return {"stage": stage, "money": money, "reputation": reputation, "energy": energy,
 		"armor_owned": armor_owned, "hostage_freed": hostage_freed,
+		"hostage_pos": [hostage.global_position.x, hostage.global_position.y, hostage.global_position.z],
 		"player_hp": player_hp, "ammo": ammo, "stats": stats.duplicate(),
-		"enemies_down": enemies.map(func(e: Variant) -> String: return e.state),
-		"drone_state": drone_state, "drone_hp": drone_hp}
+		"enemies": enemies.map(func(e: Variant) -> Dictionary: return e.to_dict()),
+		"drone": {"state": drone_state, "hp": drone_hp,
+			"pos": [drone.position.x, drone.position.y, drone.position.z],
+			"detect": drone_detect, "fall": drone_fall,
+			"rot": [drone.rotation.x, drone.rotation.y, drone.rotation.z]}}
+
+func _vec3(v: Variant, fallback: Vector3) -> Vector3:
+	if v is Vector3:
+		return v
+	if v is Array and v.size() == 3:
+		return Vector3(float(v[0]), float(v[1]), float(v[2]))
+	return fallback
 
 func from_dict(d: Dictionary) -> void:
 	stage = int(d.get("stage", 0))
@@ -825,17 +840,35 @@ func from_dict(d: Dictionary) -> void:
 	ammo = int(d.get("ammo", 12))
 	if d.get("stats") is Dictionary:
 		stats = (d["stats"] as Dictionary).duplicate()
-	var down: Array = d.get("enemies_down", [])
-	for i in mini(down.size(), enemies.size()):
-		if down[i] == "dead":
-			enemies[i].state = "dead"
-			enemies[i].hp = 0.0
-		elif down[i] == "ko":
-			enemies[i].state = "ko"
-			enemies[i].hp = 0.0
-	drone_state = str(d.get("drone_state", "patrol"))
-	drone_hp = float(d.get("drone_hp", 40.0))
-	if hostage_freed:
+	# 敌人完整恢复（兼容旧存档 enemies_down）
+	var saved: Array = d.get("enemies", [])
+	if saved.is_empty() and d.has("enemies_down"):
+		saved = (d["enemies_down"] as Array).map(
+			func(st: Variant) -> Dictionary: return {"state": str(st)})
+	for i in enemies.size():
+		if i < saved.size() and saved[i] is Dictionary:
+			enemies[i].apply_state(saved[i])
+		else:
+			enemies[i].reset_enemy()
+	# 无人机完整恢复（兼容旧存档字段）
+	var dr: Dictionary = d.get("drone", {"state": d.get("drone_state", "patrol"),
+		"hp": d.get("drone_hp", 40.0)})
+	drone_state = str(dr.get("state", "patrol"))
+	if drone_state == "combat" or drone_state == "alert":
+		drone_state = "patrol" # 读档不保留仇恨
+	drone_hp = float(dr.get("hp", 40.0))
+	drone_detect = 0.0
+	drone_fall = float(dr.get("fall", 1.0 if drone_state == "down" else 0.0))
+	drone.position = _vec3(dr.get("pos"), Vector3(0, 3.4, -42))
+	drone.rotation = _vec3(dr.get("rot"), Vector3.ZERO)
+	if drone_state != "down":
+		drone_hp = maxf(drone_hp, 1.0)
+		drone_fall = 0.0
+		drone.rotation = Vector3.ZERO
+	(drone.get_meta("area") as Area3D).collision_layer = 0 if drone_state == "down" else 4
+	if d.has("hostage_pos"):
+		hostage.global_position = _vec3(d["hostage_pos"], hostage.global_position)
+	elif hostage_freed:
 		hostage.global_position = alley.player.global_position + Vector3(1.5, 0, 1.5)
 	dead = false
 	death_panel.visible = false

@@ -12,7 +12,10 @@ var patrol_points: Array = []
 var mission: Node # mission.gd
 var body: Node3D
 var anim: AnimationPlayer
-var state := "patrol" # patrol / alert / combat / dead / ko
+var state := "patrol" # patrol / alert / combat / search / dead / ko
+var last_seen_pos := Vector3.ZERO
+var lose_t := 0.0
+var search_t := 0.0
 var detect_meter := 0.0
 var shoot_cd := 0.0
 var patrol_idx := 0
@@ -39,17 +42,40 @@ func setup(p_mission: Node, p_kind: String, p_name: String, points: Array) -> vo
 	home_yaw = rotation.y
 
 func reset_enemy() -> void:
-	hp = max_hp
-	state = "patrol"
-	detect_meter = 0.0
-	position = home_pos
-	rotation.y = home_yaw
+	apply_state({"state": "patrol", "hp": max_hp, "pos": home_pos, "yaw": home_yaw,
+		"detect": 0.0, "patrol_idx": 0})
+
+func apply_state(d: Dictionary) -> void:
+	## 读档/重置完整恢复：生死、血量、位置、朝向、状态、碰撞、倒地姿态。
+	state = str(d.get("state", "patrol"))
+	if state == "combat" or state == "search":
+		state = "alert" # 读档后不保留永久仇恨，给玩家重新潜行机会
+	hp = float(d.get("hp", max_hp))
+	if is_down():
+		hp = 0.0
+	elif hp <= 0.0:
+		hp = max_hp
+	var raw_pos: Variant = d.get("pos", home_pos)
+	position = raw_pos if raw_pos is Vector3 else Vector3(
+		float(raw_pos[0]), float(raw_pos[1]), float(raw_pos[2])) if raw_pos is Array and raw_pos.size() == 3 else home_pos
+	rotation.y = float(d.get("yaw", home_yaw))
+	detect_meter = clampf(float(d.get("detect", 0.0)), 0.0, 0.9) if not is_down() else 0.0
+	patrol_idx = int(d.get("patrol_idx", 0))
+	lose_t = 0.0
+	search_t = 0.0
+	last_seen_pos = position
 	velocity = Vector3.ZERO
+	fall_t = 1.0 if is_down() else 0.0
 	if body != null:
-		body.rotation = Vector3.ZERO
-		body.position = Vector3.ZERO
-	set_collision_layer_value(3, true)
+		body.rotation = Vector3(-PI / 2, 0, 0) if is_down() else Vector3.ZERO
+		body.position = Vector3(0, 0.25, 0) if is_down() else Vector3.ZERO
+	# 倒地敌人不挡子弹/不参与碰撞；存活恢复碰撞层 3（值 4）
+	set_collision_layer_value(3, not is_down())
 	visible = true
+
+func to_dict() -> Dictionary:
+	return {"state": state, "hp": hp, "pos": [position.x, position.y, position.z], "yaw": rotation.y,
+		"detect": detect_meter, "patrol_idx": patrol_idx}
 
 func is_down() -> bool:
 	return state == "dead" or state == "ko"
@@ -80,6 +106,9 @@ func enter_combat() -> void:
 	if state != "combat":
 		state = "combat"
 		detect_meter = 1.0
+		lose_t = 0.0
+		if mission != null and mission.get_player() != null:
+			last_seen_pos = mission.get_player().global_position
 		mission.on_detected(self)
 
 func hear_noise(at: Vector3, radius: float) -> void:
@@ -87,6 +116,7 @@ func hear_noise(at: Vector3, radius: float) -> void:
 		return
 	if position.distance_to(at) < radius:
 		state = "alert"
+		last_seen_pos = at
 		detect_meter = maxf(detect_meter, 0.65)
 
 func _play(keyword: String) -> void:
@@ -142,7 +172,24 @@ func _physics_process(delta: float) -> void:
 		body.scale = Vector3.ONE * (1.04 if flash_t > 0.0 else 1.0) * (1.06 if kind == "boss" else 1.0)
 	# 侦测
 	var rate := _can_see_player(player, mission.player_crouching())
-	if state != "combat":
+	if state == "combat":
+		if rate > 0.0:
+			last_seen_pos = player.global_position
+			lose_t = 0.0
+		else:
+			lose_t += delta
+			if lose_t >= 8.0: # 丢失视野 8 秒 -> 去最后目击位置搜索
+				state = "search"
+				search_t = 0.0
+				detect_meter = 0.6
+	elif state == "search":
+		if rate > 0.0:
+			detect_meter += rate * delta
+			if detect_meter >= 1.0:
+				enter_combat()
+		else:
+			detect_meter = maxf(0.35, detect_meter - delta * 0.1)
+	else:
 		if rate > 0.0:
 			detect_meter += rate * delta
 			if detect_meter >= 1.0:
@@ -159,6 +206,7 @@ func _physics_process(delta: float) -> void:
 	match state:
 		"patrol":
 			if patrol_points.size() > 0:
+				patrol_idx = patrol_idx % patrol_points.size()
 				var target: Vector3 = patrol_points[patrol_idx]
 				var to := target - global_position
 				to.y = 0
@@ -171,9 +219,23 @@ func _physics_process(delta: float) -> void:
 					move_dir = to.normalized()
 					speed = 1.35
 		"alert":
-			_face_toward(player.global_position, delta, 3.5)
+			_face_toward(last_seen_pos, delta, 3.5)
+		"search":
+			var to_last := last_seen_pos - global_position
+			to_last.y = 0
+			if to_last.length() > 0.8:
+				move_dir = to_last.normalized()
+				speed = 2.2
+				_face_toward(last_seen_pos, delta, 5.0)
+			else:
+				search_t += delta
+				rotation.y += delta * 1.6 # 原地环视搜索
+				if search_t >= 3.0: # 搜不到 -> 回巡逻，可重新潜行
+					state = "patrol"
+					detect_meter = 0.0
+					lose_t = 0.0
 		"combat":
-			_face_toward(player.global_position, delta, 7.0)
+			_face_toward(player.global_position if rate > 0.0 else last_seen_pos, delta, 7.0)
 			strafe_t -= delta
 			if strafe_t <= 0.0:
 				strafe_t = randf_range(1.2, 2.4)
@@ -181,7 +243,13 @@ func _physics_process(delta: float) -> void:
 			var to_player := (player.global_position - global_position)
 			to_player.y = 0
 			to_player = to_player.normalized()
-			if dist > 10.0:
+			if rate <= 0.0:
+				var to_last := last_seen_pos - global_position
+				to_last.y = 0
+				if to_last.length() > 0.8:
+					move_dir = to_last.normalized()
+					speed = 2.7
+			elif dist > 10.0:
 				move_dir = to_player
 				speed = 2.7
 			elif dist < 4.5:
