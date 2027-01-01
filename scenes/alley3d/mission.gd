@@ -316,14 +316,14 @@ func _build_touch() -> void:
 	_joy_base.add_child(_joy_knob)
 	# 右下圆形动作键。注意：项目 emulate_mouse_from_touch=false，
 	# Button 收不到触摸，必须用 gui_input 直接处理 ScreenTouch。
-	var specs := [
-		["射击", Vector2(-210, -330), "shoot", 170],
-		["互动", Vector2(-210, -540), "interact", 150],
-		["瞄准", Vector2(-420, -300), "aim", 140],
-		["击倒", Vector2(-420, -500), "takedown", 140],
-		["冲刺", Vector2(-600, -300), "dash", 140],
-		["蹲行", Vector2(-600, -500), "crouch", 140],
-		["换弹", Vector2(-210, -150), "reload", 130],
+	var specs := [ # 手机按钮加大（直径≥150）
+		["射击", Vector2(-220, -360), "shoot", 190],
+		["互动", Vector2(-220, -580), "interact", 170],
+		["瞄准", Vector2(-450, -330), "aim", 160],
+		["击倒", Vector2(-450, -540), "takedown", 160],
+		["冲刺", Vector2(-650, -330), "dash", 160],
+		["蹲行", Vector2(-650, -540), "crouch", 160],
+		["换弹", Vector2(-220, -160), "reload", 150],
 	]
 	for spec in specs:
 		var b := Button.new()
@@ -331,18 +331,15 @@ func _build_touch() -> void:
 		b.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 		b.position = spec[1]
 		b.size = Vector2(spec[3], spec[3])
-		b.add_theme_font_size_override("font_size", 34)
+		b.add_theme_font_size_override("font_size", 38)
 		b.add_theme_stylebox_override("normal", _circle_style(Color(0.08, 0.12, 0.22, 0.45)))
 		b.add_theme_stylebox_override("pressed", _circle_style(Color(0.2, 0.6, 0.9, 0.65)))
 		b.add_theme_stylebox_override("hover", _circle_style(Color(0.08, 0.12, 0.22, 0.45)))
 		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 		var action: String = spec[2]
-		b.button_down.connect(func() -> void: _touch_press(action, true))
-		b.button_up.connect(func() -> void: _touch_press(action, false))
 		b.gui_input.connect(func(e: InputEvent) -> void:
-			if e is InputEventScreenTouch:
-				_touch_press(action, e.pressed)
-				b.accept_event())
+			_touch_button_input(action, e)
+			b.accept_event())
 		touch_layer.add_child(b)
 	touch_layer.visible = DisplayServer.is_touchscreen_available()
 
@@ -365,6 +362,25 @@ func _joy_update(global_pos: Vector2) -> void:
 		v = v.normalized()
 	touch_dir = v if v.length() > 0.15 else Vector2.ZERO
 	_joy_knob.position = Vector2(85, 85) + v * 80.0
+
+var _touch_ids := {} # action -> 触摸 index，防重复触发、多指独立
+func _touch_button_input(action: String, e: InputEvent) -> void:
+	if e is InputEventScreenTouch:
+		if e.pressed:
+			if _touch_ids.has(action):
+				return # 同一按钮已被一指按住，点一次只触发一次
+			_touch_ids[action] = e.index
+			_touch_press(action, true)
+		elif _touch_ids.get(action, -99) == e.index:
+			_touch_ids.erase(action)
+			_touch_press(action, false)
+	elif e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT:
+		if e.pressed and not _touch_ids.has(action):
+			_touch_ids[action] = -1
+			_touch_press(action, true)
+		elif not e.pressed and _touch_ids.get(action, -99) == -1:
+			_touch_ids.erase(action)
+			_touch_press(action, false)
 
 func _touch_press(action: String, pressed: bool) -> void:
 	_touch_state[action] = pressed
@@ -391,12 +407,16 @@ func _toast(text: String) -> void:
 
 func _update_objective() -> void:
 	match stage:
-		0: objective_label.text = "委托《带她回家》：去巷口找沈亦舟谈谈（E 对话）"
+		0: objective_label.text = "委托《带她回家》：去巷口找沈亦舟谈谈" + ("" if DisplayServer.is_touchscreen_available() else "（E 对话）")
 		1: objective_label.text = "委托《带她回家》：潜入巷尾据点，救出沈蔓（潜行或强攻）"
 		2: objective_label.text = "委托《带她回家》：护送沈蔓回到巷口沈亦舟处"
 		3: objective_label.text = "委托《带她回家》：已结算（可找沈亦舟装义体）"
 
+var _dialogue_gen := 0
+var _dialogue_chosen := false
 func _open_dialogue(speaker: String, text: String, options: Array) -> void:
+	_dialogue_gen += 1
+	_dialogue_chosen = false
 	dialogue_open = true
 	current_options = options
 	dialogue_name.text = speaker
@@ -407,12 +427,17 @@ func _open_dialogue(speaker: String, text: String, options: Array) -> void:
 		var b := Button.new()
 		b.text = "%d. %s" % [i + 1, options[i]["text"]]
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.add_theme_font_size_override("font_size", 22)
+		b.add_theme_font_size_override("font_size", 30)
+		b.custom_minimum_size = Vector2(0, 84) # 手机选项加大好点
 		var idx := i
-		b.pressed.connect(func() -> void: _choose_option(idx))
+		var gen := _dialogue_gen
 		b.gui_input.connect(func(e: InputEvent) -> void:
-			if e is InputEventScreenTouch and e.pressed:
-				_choose_option(idx))
+			var hit: bool = (e is InputEventScreenTouch and e.pressed) \
+				or (e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT)
+			if hit and gen == _dialogue_gen and not _dialogue_chosen:
+				_dialogue_chosen = true # 点一次只触发一次
+				_choose_option(idx)
+			b.accept_event())
 		dialogue_options.add_child(b)
 	dialogue_panel.visible = true
 	alley.input_locked = true
@@ -434,7 +459,7 @@ func _choose_option(idx: int) -> void:
 			stage = 1
 			_update_objective()
 			_open_dialogue("沈亦舟",
-				"……谢谢。巷尾红线后就是灰鹭帮的据点，四名守卫、头目老枭，还有一架巡逻无人机。\n蹲行（Ctrl）贴掩体能摸过去，背后按 F 放倒他们；想硬打就掏枪。把她带回来，我在巷口等。",
+				"……谢谢。巷尾红线后就是灰鹭帮的据点，四名守卫、头目老枭，还有一架巡逻无人机。\n" + ("蹲行贴掩体能摸过去，背后点击倒放倒他们；想硬打就掏枪。" if DisplayServer.is_touchscreen_available() else "蹲行（Ctrl）贴掩体能摸过去，背后按 F 放倒他们；想硬打就掏枪。") + "把她带回来，我在巷口等。",
 				[{"text": "出发", "action": "close"}])
 		"ask_pay":
 			_open_dialogue("沈亦舟",
@@ -880,10 +905,10 @@ func _update_hud(delta: float) -> void:
 	var prompt := ""
 	if not dialogue_open and not dead:
 		match _nearest_interact():
-			"client": prompt = "E 与沈亦舟对话"
-			"client_done": prompt = "E 与沈亦舟对话"
-			"settle": prompt = "E 结算委托"
-			"hostage": prompt = "E 解开沈蔓的绳子"
+			"client": prompt = "与沈亦舟对话" if DisplayServer.is_touchscreen_available() else "E 与沈亦舟对话"
+			"client_done": prompt = "与沈亦舟对话" if DisplayServer.is_touchscreen_available() else "E 与沈亦舟对话"
+			"settle": prompt = "结算委托" if DisplayServer.is_touchscreen_available() else "E 结算委托"
+			"hostage": prompt = "解开沈蔓的绳子" if DisplayServer.is_touchscreen_available() else "E 解开沈蔓的绳子"
 		if prompt == "" and _takedown_target() != null:
 			prompt = "F 潜行击倒"
 	prompt_label.text = prompt

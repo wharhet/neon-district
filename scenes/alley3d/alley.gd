@@ -6,6 +6,9 @@ extends Node3D
 ## 玩法：佣兵委托《带她回家》第一步（潜行+强攻），见 mission.gd。
 
 const CC0 := "res://assets/cc0/"
+const BUILD_VERSION := "f84b9c2" # 构建基线提交号（最终提交见交付说明）
+var is_android := OS.get_name() == "Android"
+var _mobile_light_count := 0
 var rng := RandomNumberGenerator.new()
 var player: CharacterBody3D
 var camera_rig: Node3D
@@ -239,10 +242,10 @@ func _build_environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.012, 0.02, 0.045)
+	env.background_color = Color(0.004, 0.006, 0.016) # 深色背景，任何角度不露蓝虚空
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.16, 0.22, 0.38)
-	env.ambient_light_energy = 0.72
+	env.ambient_light_energy = 1.05 if is_android else 0.72 # 安卓实时灯≤4，环境光补偿（烘焙感）
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.05
 	env.glow_enabled = true
@@ -275,6 +278,8 @@ func _build_environment() -> void:
 	moon.shadow_enabled = true
 	moon.rotation_degrees = Vector3(-52, -28, 0)
 	add_child(moon)
+	if is_android:
+		return # Compatibility 无反射探针收益，省性能
 	var probe := ReflectionProbe.new()
 	probe.position = Vector3(0, 3.0, -25)
 	probe.size = Vector3(14, 10, 54)
@@ -282,7 +287,11 @@ func _build_environment() -> void:
 	add_child(probe)
 
 func _omni(pos: Vector3, color: Color, energy: float, range_: float,
-		flicker := false) -> OmniLight3D:
+		flicker := false, key := false) -> OmniLight3D:
+	# 安卓实时灯预算：主光(方向光)+最多3盏关键灯，其余靠自发光材质
+	if is_android and (not key or _mobile_light_count >= 3):
+		return OmniLight3D.new() # 不入场景的占位，不产生光照开销
+	_mobile_light_count += 1
 	var l := OmniLight3D.new()
 	l.position = pos
 	l.light_color = color
@@ -423,7 +432,7 @@ func _build_alley() -> void:
 		_box(self, Vector3(0.85, 0.09, 0.3), Vector3(spec[0] - 1.35 * lamp_side, 5.08, spec[1]), metal)
 		_box(self, Vector3(0.72, 0.04, 0.22), Vector3(spec[0] - 1.35 * lamp_side, 5.02, spec[1]),
 			_emissive(Color(1, 0.72, 0.4), 4.5))
-		_omni(Vector3(spec[0] - 1.35 * lamp_side, 4.8, spec[1]), Color(1, 0.66, 0.32), 3.2, 11.0)
+		_omni(Vector3(spec[0] - 1.35 * lamp_side, 4.8, spec[1]), Color(1, 0.66, 0.32), 3.2, 11.0, false, spec[1] == -24.0)
 	# 地面杂物：纸箱/货箱真实模型 + 瓶罐，贴地摆放（删除无材质小方块）
 	for spec in [[-3.55, -9.5, 0.4, 1.0], [3.6, -16.5, -0.3, 0.85], [-3.6, -26.5, 0.9, 1.15],
 			[3.55, -34.5, 0.2, 0.9], [-3.5, -41.0, -0.5, 1.0], [3.6, -47.5, 0.7, 0.8]]:
@@ -476,7 +485,7 @@ func _build_alley() -> void:
 	for i in 6:
 		_cyl(self, 0.045, 0.07, Vector3(2.75, 2.28 - abs(i - 2.5) * 0.05, -21.4 + i * 0.56),
 			_emissive(Color(1, 0.7, 0.35), 3.4))
-	_omni(Vector3(2.9, 2.1, -20), Color(1, 0.68, 0.36), 2.4, 7.5)
+	_omni(Vector3(2.9, 2.1, -20), Color(1, 0.68, 0.36), 2.4, 7.5, false, true)
 	# 摊位焦点：大锅、蒸笼、食物串、帘布
 	_cyl(self, 0.42, 0.34, Vector3(3.35, 1.24, -20.9), metal)
 	_cyl(self, 0.38, 0.05, Vector3(3.35, 1.43, -20.9), _emissive(Color(0.95, 0.62, 0.3), 0.7))
@@ -498,7 +507,7 @@ func _build_alley() -> void:
 		var lamp_color: Color = [Color(0.3, 1, 0.45), Color(1, 0.75, 0.25), Color(1, 0.3, 0.3)][i]
 		_cyl(self, 0.045, 0.05, Vector3(3.78, 2.05 - i * 0.26, -42.8),
 			_emissive(lamp_color, 2.2), Vector3(0, 0, PI / 2))
-	_omni(Vector3(2.4, 1.6, -42.8), Color(0.45, 1, 0.6), 1.1, 5.0, true)
+	_omni(Vector3(2.4, 1.6, -42.8), Color(0.45, 1, 0.6), 1.1, 5.0, true, not is_android)
 	# 变电箱侧面补光：克制的暖白聚光，看清金属磨损/线缆/面板，不打成亮白
 	var fill := SpotLight3D.new()
 	fill.position = Vector3(0.1, 2.5, -39.6)
@@ -507,6 +516,7 @@ func _build_alley() -> void:
 	fill.spot_range = 10.0
 	fill.spot_angle = 34.0
 	fill.spot_attenuation = 1.1
+	fill.shadow_enabled = false
 	add_child(fill)
 	fill.look_at(Vector3(3.5, 1.0, -42.8), Vector3.UP)
 	# 面板细节：检修门板、散热格栅、把手、警示牌
@@ -638,8 +648,40 @@ func _build_alley() -> void:
 		_box(self, Vector3(0.35, 0.35, 0.35), Vector3(spec[0], spec[1] + 0.4, spec[2]),
 			_emissive(Color(1, 0.25, 0.25), 3.5)) # 航空障碍灯
 	_collider(Vector3(13, 6, 1), Vector3(0, 3, -52.2))
+	_build_boundary()
 
 # ---------- 角色与过肩镜头 ----------
+func _build_boundary() -> void:
+	# 封边界：入口后墙+两侧远景剪影楼+街尾后排高楼，任何镜头角度不露虚空
+	var dark := _pbr("concrete_wall_004", Vector3(4, 4, 1), Color(0.16, 0.19, 0.28))
+	_box(self, Vector3(30, 26, 2), Vector3(0, 13, 7.5), dark) # 入口后方楼体
+	for sx in [-1, 1]:
+		_box(self, Vector3(3, 34, 90), Vector3(17.0 * sx, 17, -28), dark) # 两侧远景楼排
+		_box(self, Vector3(46, 40, 3), Vector3(0, 20, -102), dark) # 街尾后排
+	# 遮挡剔除体：两侧建筑排内部（occlusion culling 已在项目设置开启）
+	for sx in [-1, 1]:
+		var occ := OccluderInstance3D.new()
+		var shape := BoxOccluder3D.new()
+		shape.size = Vector3(6, 18, 52)
+		occ.occluder = shape
+		occ.position = Vector3(8.0 * sx, 9, -25)
+		add_child(occ)
+	_apply_visibility_ranges(self)
+
+func _apply_visibility_ranges(node: Node) -> void:
+	# 远处剔除：小道具/窗件/瓶罐等小网格 48 米外不绘制（合并重复小件的绘制开销）
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			var aabb := mi.mesh.get_aabb()
+			var sz: Vector3 = aabb.size * mi.global_transform.basis.get_scale()
+			if maxf(sz.x, maxf(sz.y, sz.z)) < 1.6:
+				mi.visibility_range_end = 48.0
+				mi.visibility_range_end_margin = 6.0
+				mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	for child in node.get_children():
+		_apply_visibility_ranges(child)
+
 func _build_player() -> void:
 	player = CharacterBody3D.new()
 	player.position = Vector3(0.4, 0.1, -1.5)
@@ -666,12 +708,13 @@ func _build_player() -> void:
 	camera_rig.add_child(spring)
 	camera = Camera3D.new()
 	camera.fov = 55.0
+	camera.far = 170.0
 	camera.h_offset = 0.28 # 角色偏画面左侧，中间留给街景
 	var attrs := CameraAttributesPractical.new()
-	attrs.dof_blur_far_enabled = true
+	attrs.dof_blur_far_enabled = not is_android # 安卓关景深
+	attrs.dof_blur_near_enabled = not is_android
 	attrs.dof_blur_far_distance = 42.0
 	attrs.dof_blur_far_transition = 14.0
-	attrs.dof_blur_near_enabled = true
 	attrs.dof_blur_near_distance = 1.1
 	attrs.dof_blur_near_transition = 0.7
 	attrs.dof_blur_amount = 0.028
@@ -721,7 +764,7 @@ func _find_skeleton(node: Node) -> Skeleton3D:
 # ---------- 雨 / 蒸汽 / 飞行器 ----------
 func _build_atmosphere() -> void:
 	var rain := GPUParticles3D.new()
-	rain.amount = 550 if OS.has_feature("mobile") else 1100
+	rain.amount = 275 if is_android else 1100 # 安卓雨粒子为桌面四分之一
 	rain.lifetime = 0.9
 	rain.position = Vector3(0, 13, -25)
 	var pm := ParticleProcessMaterial.new()
@@ -748,7 +791,7 @@ func _build_atmosphere() -> void:
 	# 蒸汽
 	for pos in [Vector3(-3.4, 0.3, -17), Vector3(3.5, 0.3, -36)]:
 		var steam := GPUParticles3D.new()
-		steam.amount = 26
+		steam.amount = 13 if is_android else 26
 		steam.lifetime = 3.2
 		steam.position = pos
 		var sm := ParticleProcessMaterial.new()
@@ -792,6 +835,7 @@ func _build_credits() -> void:
 	add_child(layer)
 	var hint := Label.new()
 	hint.text = "C 制作名单"
+	hint.visible = not DisplayServer.is_touchscreen_available() # 手机隐藏键盘提示
 	hint.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	hint.position = Vector2(18, -96)
 	hint.add_theme_font_size_override("font_size", 20)
@@ -801,18 +845,15 @@ func _build_credits() -> void:
 	fps_label.position = Vector2(18, 12)
 	fps_label.add_theme_font_size_override("font_size", 28)
 	fps_label.add_theme_color_override("font_color", Color(0.55, 1.0, 0.65, 0.95))
-	fps_label.text = "FPS --"
+	fps_label.text = "v%s FPS --" % BUILD_VERSION
 	layer.add_child(fps_label)
 	quality_btn = Button.new()
-	quality_btn.text = "画质:流畅(F10)"
+	quality_btn.text = "画质:流畅" if DisplayServer.is_touchscreen_available() else "画质:流畅(F10)"
 	quality_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	quality_btn.position = Vector2(-224, 12)
-	quality_btn.custom_minimum_size = Vector2(200, 52)
-	quality_btn.add_theme_font_size_override("font_size", 24)
-	quality_btn.pressed.connect(_toggle_quality)
-	quality_btn.gui_input.connect(func(e: InputEvent) -> void:
-		if e is InputEventScreenTouch and e.pressed:
-			_toggle_quality())
+	quality_btn.position = Vector2(-264, 12)
+	quality_btn.custom_minimum_size = Vector2(240, 76) # 手机按钮加大
+	quality_btn.add_theme_font_size_override("font_size", 30)
+	quality_btn.gui_input.connect(_quality_input) # 与其它按钮同一套触摸处理
 	layer.add_child(quality_btn)
 	credits_panel = PanelContainer.new()
 	credits_panel.set_anchors_preset(Control.PRESET_CENTER)
@@ -837,21 +878,34 @@ func _build_credits() -> void:
 		+ "Poly Haven，CC0 1.0（https://polyhaven.com）\n\n" \
 		+ "动画库 Universal Animation Library：Quaternius，CC0 1.0\n\n" \
 		+ "招牌文字、蒸汽、积水遮罩：本项目原创程序化生成。\n\n" \
-		+ "《霓虹街区》原创开发中。按 C 关闭。"
+		+ "《霓虹街区》原创开发中。" + ("" if DisplayServer.is_touchscreen_available() else "按 C 关闭。")
 	credits_panel.add_child(label)
 	credits_panel.visible = false
 	layer.add_child(credits_panel)
 
+var _quality_touch_id := -2
+func _quality_input(e: InputEvent) -> void:
+	if e is InputEventScreenTouch:
+		if e.pressed and _quality_touch_id == -2:
+			_quality_touch_id = e.index
+			_toggle_quality() # 按下触发一次
+		elif not e.pressed and e.index == _quality_touch_id:
+			_quality_touch_id = -2
+	elif e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
+		_toggle_quality()
+
 func _toggle_quality() -> void:
 	quality_high = not quality_high
 	var vp := get_viewport()
-	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR # 禁 FSR2，Compatibility 兼容
 	vp.scaling_3d_scale = 1.0 if quality_high else 0.67
-	quality_btn.text = "画质:流畅(F10)" if quality_high else "画质:均衡(F10)"
+	dyn_scale = vp.scaling_3d_scale
+	var suffix := "" if DisplayServer.is_touchscreen_available() else "(F10)"
+	quality_btn.text = ("画质:高" if quality_high else "画质:流畅") + suffix
 
 func _process(delta: float) -> void:
 	if fps_label != null:
-		fps_label.text = "FPS %d" % Engine.get_frames_per_second()
+		fps_label.text = "v%s FPS %d" % [BUILD_VERSION, Engine.get_frames_per_second()]
 	# 动态分辨率：流畅档下 FPS<50 降缩放，>58 升回，目标稳 60
 	if not quality_high:
 		_dyn_t += delta
