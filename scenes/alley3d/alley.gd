@@ -1,7 +1,7 @@
 extends Node3D
 ## 《霓虹街区》写实 3D 雨夜窄巷（约 50 米）：第三人称过肩视角，可直接走动。
 ## Godot 4.3 Forward+：PBR 材质（Poly Haven CC0）、SDFGI/SSAO/SSR/Glow/体积雾/ACES。
-## 角色：Quaternius CC0 骨骼模型 + Universal Animation Library 动画（同骨骼重定向）。
+## 角色：vinish.dev "Street Runner"（CC BY 4.0，57k 三角面、贴图、65 骨骼、Idle/Walk/Run）。
 ## 任务/存档逻辑复用现有 QuestManager / SaveManager（F5 存位置+任务，F9 读）。
 ## 本阶段只验证画面，不做偷电点城玩法。
 
@@ -106,6 +106,25 @@ func _collider(size: Vector3, pos: Vector3) -> void:
 	body.position = pos
 	body.add_child(shape)
 	add_child(body)
+
+func _cable(points: Array, radius: float, mat: Material) -> void:
+	## 沿给定路径的电缆：分段圆柱贴合走向（沿墙垂落 / 贴地走线），不用直棍和圆环。
+	for i in range(points.size() - 1):
+		var a: Vector3 = points[i]
+		var b: Vector3 = points[i + 1]
+		var mid := (a + b) / 2
+		var seg := _cyl(self, radius, a.distance_to(b) + radius, mid, mat)
+		seg.look_at_from_position(mid, b, Vector3.UP)
+		seg.rotate_object_local(Vector3.RIGHT, PI / 2)
+
+func _darken_metal(node: Node, mat: Material) -> void:
+	## 把道具模型整体覆盖为暗色做旧金属（变电箱用，只有指示灯发光）。
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		for i in mi.mesh.get_surface_count():
+			mi.set_surface_override_material(i, mat)
+	for child in node.get_children():
+		_darken_metal(child, mat)
 
 # ---------- 环境与光照 ----------
 func _build_environment() -> void:
@@ -310,15 +329,7 @@ func _build_alley() -> void:
 		elif i % 3 == 1:
 			_box(self, Vector3(0.32, 0.012, 0.24), Vector3(px, 0.02, pz), paper, rng.randf() * 3)
 		else:
-			var coil := MeshInstance3D.new()
-			var torus := TorusMesh.new()
-			torus.inner_radius = 0.16
-			torus.outer_radius = 0.21
-			torus.material = _pbr("metal_plate", Vector3.ONE, Color(0.1, 0.1, 0.14), 0.7, 0.3)
-			coil.mesh = torus
-			coil.position = Vector3(px, 0.05, pz)
-			coil.rotation.x = PI / 2
-			add_child(coil)
+			_box(self, Vector3(0.22, 0.16, 0.18), Vector3(px, 0.08, pz), paper, rng.randf() * 3)
 	# 道具：垃圾袋、箱子、桶、变电箱、摊位
 	_model("trashbag", Vector3(-3.7, 0, -6), 0.4)
 	_model("trashbag", Vector3(-3.3, 0, -6.7), 2.1, 0.85)
@@ -328,8 +339,16 @@ func _build_alley() -> void:
 	_model("cardboard_box_01", Vector3(-3.6, 0, -20), 0.5)
 	_model("metal_trash_can", Vector3(3.8, 0, -4.5))
 	_model("metal_trash_can", Vector3(-3.8, 0, -34))
-	_model("power_box_01", Vector3(3.9, 0, -45), -PI / 2)
-	_model("utility_box_01", Vector3(-3.9, 0, -27), PI / 2)
+	var dark_metal := StandardMaterial3D.new() # 暗色做旧金属：不用花纹板贴图，避免噪点
+	dark_metal.albedo_color = Color(0.14, 0.16, 0.2)
+	dark_metal.roughness = 0.52
+	dark_metal.metallic = 0.62
+	dark_metal.roughness_texture = load(CC0 + "textures/metal_plate/metal_plate_rough_1k.jpg")
+	dark_metal.normal_enabled = true
+	dark_metal.normal_texture = load(CC0 + "textures/metal_plate/metal_plate_nor_gl_1k.jpg")
+	dark_metal.normal_scale = 0.25
+	_darken_metal(_model("power_box_01", Vector3(3.9, 0, -45), -PI / 2), dark_metal)
+	_darken_metal(_model("utility_box_01", Vector3(-3.9, 0, -27), PI / 2), dark_metal)
 	_model("modular_pipes", Vector3(-3.9, 0, -44), 0.0, 0.45)
 	# 摊位：台面 + 货箱 + 暖灯串
 	var stall_mat := _pbr("corrugated_iron", Vector3(2, 1, 1), Color(0.75, 0.5, 0.45), 0.55, 0.4)
@@ -357,17 +376,28 @@ func _build_alley() -> void:
 	for i in 5:
 		_box(self, Vector3(0.03, 0.62, 0.52), Vector3(2.72, 1.95, -21.25 + i * 0.62), curtain_mat)
 	# 变电箱焦点：指示灯、电缆、警示牌
-	_model("utility_box_01", Vector3(3.35, 0, -42.8), -PI / 2, 1.6)
-	_model("power_box_01", Vector3(4.05, 1.85, -42.8), -PI / 2, 2.2)
+	_darken_metal(_model("utility_box_01", Vector3(3.35, 0, -42.8), -PI / 2, 1.6), dark_metal)
+	_darken_metal(_model("power_box_01", Vector3(4.05, 1.85, -42.8), -PI / 2, 2.2), dark_metal)
 	for i in 3:
 		var lamp_color: Color = [Color(0.3, 1, 0.45), Color(1, 0.75, 0.25), Color(1, 0.3, 0.3)][i]
 		_cyl(self, 0.045, 0.05, Vector3(3.78, 2.05 - i * 0.26, -42.8),
-			_emissive(lamp_color, 4.0), Vector3(0, 0, PI / 2))
+			_emissive(lamp_color, 2.2), Vector3(0, 0, PI / 2))
 	_omni(Vector3(2.4, 1.6, -42.8), Color(0.45, 1, 0.6), 1.5, 5.5, true)
+	var cable_mat := _pbr("metal_plate", Vector3.ONE, Color(0.07, 0.08, 0.11), 0.72, 0.25)
+	# 墙面电缆：从壁挂电箱沿墙垂落、贴墙根走线到地面变电箱
 	for i in 3:
-		var cable := _cyl(self, 0.035, 2.6, Vector3(3.3 - i * 0.18, 0.35, -43.1 - i * 0.3),
-			_pbr("metal_plate", Vector3.ONE, Color(0.08, 0.09, 0.12), 0.7, 0.3),
-			Vector3(PI / 2.4, 0, 0.3 * i))
+		var off := i * 0.14
+		_cable([Vector3(4.12, 1.62 - off, -42.55 - off * 0.6),
+			Vector3(4.18, 1.05 - off, -42.5 - off * 0.6),
+			Vector3(4.16, 0.42, -42.62 - off * 0.6),
+			Vector3(3.95, 0.16, -42.75 - off * 0.6),
+			Vector3(3.62, 0.34, -42.8 - off * 0.6)], 0.028, cable_mat)
+	# 贴地电缆：沿墙根地面自然弯曲延伸向巷尾
+	_cable([Vector3(3.7, 0.05, -43.3), Vector3(3.95, 0.045, -44.6),
+		Vector3(4.05, 0.045, -46.2), Vector3(3.9, 0.045, -47.9),
+		Vector3(4.02, 0.045, -49.6)], 0.032, cable_mat)
+	_cable([Vector3(3.55, 0.05, -42.2), Vector3(3.85, 0.045, -40.9),
+		Vector3(4.0, 0.045, -39.4), Vector3(3.92, 0.045, -37.8)], 0.026, cable_mat)
 	# 巷口远景：高楼剪影 + 亮窗
 	for i in 14:
 		var bx := rng.randf_range(-46, 46)
@@ -382,25 +412,62 @@ func _build_alley() -> void:
 				_box(self, Vector3(0.7, 0.95, 0.1),
 					Vector3(bx + rng.randf_range(-4.5, 4.5), rng.randf_range(3, bh - 2), bz + 4.06),
 					_emissive(Color(1, 0.78, 0.45) if rng.randf() < 0.7 else Color(0.5, 0.9, 1), 1.5))
-	# 巷尾封口建筑
-	# 巷尾：半开铁门 + 后巷光 + 高楼天际线（不再是平砖墙）
-	_box(self, Vector3(4.6, 5.2, 0.35), Vector3(-3.4, 2.6, -52),
-		_pbr("brick_wall_02", Vector3(2, 2, 1), Color(0.5, 0.48, 0.56)))
-	_box(self, Vector3(4.6, 5.2, 0.35), Vector3(3.4, 2.6, -52),
-		_pbr("brick_wall_02", Vector3(2, 2, 1), Color(0.5, 0.48, 0.56)))
-	var gate := _box(self, Vector3(0.08, 3.4, 2.3), Vector3(-0.55, 1.7, -51.2),
-		_pbr("rusty_metal_shutter", Vector3(1, 1, 1), Color(0.55, 0.6, 0.66), 0.6, 0.5))
-	gate.rotation.y = 0.85
-	_box(self, Vector3(2.4, 3.6, 0.12), Vector3(0.4, 1.8, -53.4),
-		_emissive(Color(0.3, 0.62, 0.85), 0.55))
-	_omni(Vector3(0.2, 2.4, -51.4), Color(0.45, 0.8, 1), 2.6, 10.0)
-	for i in 9:
-		var tx := -34.0 + i * 8.5 + rng.randf_range(-2, 2)
-		var th := rng.randf_range(30, 58)
-		_box(self, Vector3(7, th, 7), Vector3(tx, th / 2, -72 - rng.randf() * 14),
-			_pbr("concrete_wall_004", Vector3(2, 6, 1), Color(0.2, 0.24, 0.36)))
-		_box(self, Vector3(0.22, 2.6, 0.22), Vector3(tx, th + 1.3, -72),
-			_emissive(Color(1, 0.25, 0.3), 3.2))
+	# 巷尾纵深街口：横向街道 + 对街建筑/招牌/亮窗 + 两侧高楼 + 雾
+	var cross_asphalt := _pbr("asphalt_02", Vector3(16, 5, 1), Color(0.5, 0.55, 0.7), 0.3, 0.08)
+	_box(self, Vector3(64, 0.1, 11), Vector3(0, -0.05, -57.5), cross_asphalt)
+	_box(self, Vector3(64, 0.22, 1.8), Vector3(0, 0.02, -52.6), pavement)
+	_box(self, Vector3(64, 0.22, 1.8), Vector3(0, 0.02, -62.4), pavement)
+	# 对街建筑群（带亮窗与招牌灯箱）
+	var end_signs := ["sign_bar.png", "sign_noodle.png", "sign_power.png", "sign_repair.png"]
+	for i in 7:
+		var bx := -27.0 + i * 9.0
+		var bh := rng.randf_range(13.0, 24.0)
+		_box(self, Vector3(8.6, bh, 6), Vector3(bx, bh / 2, -66.5),
+			wall_mats[i % wall_mats.size()])
+		for floor_i in range(1, int(bh / 2.9)):
+			for wcol in [-3.0, -1.0, 1.0, 3.0]:
+				if rng.randf() < 0.3:
+					continue
+				var lit2 := rng.randf() < 0.5
+				var glass2 := _emissive(Color(1, 0.74, 0.4), 1.0) if lit2 \
+					else _pbr("metal_plate", Vector3.ONE, Color(0.15, 0.21, 0.35), 0.12, 0.85)
+				_box(self, Vector3(1.05, 1.45, 0.07),
+					Vector3(bx + wcol, 1.6 + floor_i * 2.9, -63.45), glass2)
+		# 对街一层店面与招牌
+		_box(self, Vector3(3.6, 2.7, 0.1), Vector3(bx - 1.6, 1.35, -63.45), shutter)
+		var esign_mat := StandardMaterial3D.new()
+		esign_mat.albedo_texture = load("res://assets/alley/" + end_signs[i % end_signs.size()])
+		esign_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		esign_mat.albedo_color = Color(1.35, 1.35, 1.35)
+		var equad := MeshInstance3D.new()
+		var eqm := QuadMesh.new()
+		eqm.size = Vector2(0.95, 3.8)
+		eqm.material = esign_mat
+		equad.mesh = eqm
+		equad.position = Vector3(bx + 2.6, 4.6, -63.3)
+		add_child(equad)
+		_omni(Vector3(bx + 2.6, 4.2, -61.8), neon_colors[i % neon_colors.size()], 2.0, 10.0)
+	# 横街路灯
+	for lx in [-14.0, -5.0, 5.0, 14.0]:
+		_cyl(self, 0.07, 5.4, Vector3(lx, 2.7, -61.6), metal)
+		_box(self, Vector3(0.85, 0.09, 0.3), Vector3(lx, 5.35, -61.0), metal)
+		_box(self, Vector3(0.72, 0.04, 0.22), Vector3(lx, 5.29, -61.0),
+			_emissive(Color(1, 0.72, 0.4), 4.0))
+		_omni(Vector3(lx, 5.0, -60.8), Color(1, 0.66, 0.32), 2.6, 12.0)
+	# 街口两侧延续建筑（框住纵深）
+	for side2 in [-1, 1]:
+		var sh := rng.randf_range(15.0, 20.0)
+		_box(self, Vector3(7, sh, 12), Vector3(9.5 * side2, sh / 2, -57),
+			wall_mats[1 if side2 > 0 else 2])
+		for floor_i in range(1, int(sh / 2.9)):
+			for wcol in [-4.0, -1.4, 1.4, 4.0]:
+				if rng.randf() < 0.35:
+					continue
+				var lit3 := rng.randf() < 0.45
+				var glass3 := _emissive(Color(1, 0.74, 0.4), 0.95) if lit3 \
+					else _pbr("metal_plate", Vector3.ONE, Color(0.15, 0.21, 0.35), 0.12, 0.85)
+				_box(self, Vector3(0.07, 1.45, 1.05),
+					Vector3(5.95 * side2, 1.6 + floor_i * 2.9, -57 + wcol), glass3)
 	_collider(Vector3(13, 6, 1), Vector3(0, 3, -52.2))
 
 # ---------- 角色与过肩镜头 ----------
@@ -414,21 +481,21 @@ func _build_player() -> void:
 	shape.shape = capsule
 	shape.position.y = 0.9
 	player.add_child(shape)
-	var body: Node3D = load(CC0 + "character/jacket_man.glb").instantiate()
-	body.scale = Vector3.ONE * 0.74
+	var body: Node3D = load(CC0 + "character/street_runner.glb").instantiate()
 	player.add_child(body)
-	_recolor_character(body)
+	_tone_down_outfit(body)
 	anim_player = _find_anim_player(body)
 	add_child(player)
 	# 过肩镜头：右肩偏移 + 景深
 	camera_rig = Node3D.new()
 	add_child(camera_rig)
 	var spring := SpringArm3D.new()
-	spring.spring_length = 4.3
-	spring.position = Vector3(0.62, 1.62, 0)
+	spring.spring_length = 5.4
+	spring.position = Vector3(0.95, 1.72, 0)
 	camera_rig.add_child(spring)
 	camera = Camera3D.new()
 	camera.fov = 55.0
+	camera.h_offset = 0.28 # 角色偏画面左侧，中间留给街景
 	var attrs := CameraAttributesPractical.new()
 	attrs.dof_blur_far_enabled = true
 	attrs.dof_blur_far_distance = 42.0
@@ -442,20 +509,17 @@ func _build_player() -> void:
 	spring.add_child(camera)
 	_play_anim("Idle")
 
-func _recolor_character(node: Node) -> void:
+func _tone_down_outfit(node: Node) -> void:
 	if node is MeshInstance3D:
-		var mesh := (node as MeshInstance3D).mesh
-		for i in mesh.get_surface_count():
-			var mat := mesh.surface_get_material(i)
-			if mat is StandardMaterial3D:
+		var mi := node as MeshInstance3D
+		for i in mi.mesh.get_surface_count():
+			var mat := mi.mesh.surface_get_material(i)
+			if mat is StandardMaterial3D and "Outfit" in mat.resource_name:
 				var copy := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-				if "Shirt" in copy.resource_name:
-					copy.albedo_color = Color(0.13, 0.3, 0.38)
-				elif "Pants" in copy.resource_name:
-					copy.albedo_color = Color(0.1, 0.12, 0.2)
-				(node as MeshInstance3D).set_surface_override_material(i, copy)
+				copy.albedo_color = Color(0.68, 0.68, 0.72)
+				mi.set_surface_override_material(i, copy)
 	for child in node.get_children():
-		_recolor_character(child)
+		_tone_down_outfit(child)
 
 func _play_anim(keyword: String) -> void:
 	if anim_player == null:
@@ -486,7 +550,7 @@ func _find_skeleton(node: Node) -> Skeleton3D:
 # ---------- 雨 / 蒸汽 / 飞行器 ----------
 func _build_atmosphere() -> void:
 	var rain := GPUParticles3D.new()
-	rain.amount = 1800
+	rain.amount = 1100
 	rain.lifetime = 0.9
 	rain.position = Vector3(0, 13, -25)
 	var pm := ParticleProcessMaterial.new()
@@ -501,9 +565,9 @@ func _build_atmosphere() -> void:
 	pm.scale_max = 1.15
 	rain.process_material = pm
 	var drop := QuadMesh.new()
-	drop.size = Vector2(0.006, 0.3)
+	drop.size = Vector2(0.0035, 0.22)
 	var drop_mat := StandardMaterial3D.new()
-	drop_mat.albedo_color = Color(0.62, 0.78, 1.0, 0.22)
+	drop_mat.albedo_color = Color(0.62, 0.78, 1.0, 0.12)
 	drop_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	drop_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	drop_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
@@ -513,7 +577,7 @@ func _build_atmosphere() -> void:
 	# 蒸汽
 	for pos in [Vector3(-3.4, 0.3, -17), Vector3(3.5, 0.3, -36)]:
 		var steam := GPUParticles3D.new()
-		steam.amount = 42
+		steam.amount = 26
 		steam.lifetime = 3.2
 		steam.position = pos
 		var sm := ParticleProcessMaterial.new()
@@ -526,13 +590,13 @@ func _build_atmosphere() -> void:
 		sm.gravity = Vector3(0, 0.22, 0)
 		sm.scale_min = 0.7
 		sm.scale_max = 1.6
-		sm.color = Color(0.75, 0.82, 0.95, 0.07)
+		sm.color = Color(0.75, 0.82, 0.95, 0.045)
 		steam.process_material = sm
 		var puff := QuadMesh.new()
-		puff.size = Vector2(1.15, 1.15)
+		puff.size = Vector2(1.5, 1.5)
 		var puff_mat := StandardMaterial3D.new()
 		puff_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		puff_mat.albedo_color = Color(0.78, 0.85, 0.98, 0.34)
+		puff_mat.albedo_color = Color(0.72, 0.8, 0.94, 0.1)
 		puff_mat.albedo_texture = load("res://assets/alley/steam_soft.png")
 		puff_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		puff_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED

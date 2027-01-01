@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://c514c0ihbmte"
-path="res://.godot/imported/jacket_man.glb-fa5ee95b162bbd00bc7b0548715572b2.scn"
+uid="uid://bxdw4ckjmateg"
+path="res://.godot/imported/street_runner.glb-81a3a724e93ef30b391d5ee2df383be1.scn"
 
 [deps]
 
-source_file="res://assets/cc0/character/jacket_man.glb"
-dest_files=["res://.godot/imported/jacket_man.glb-fa5ee95b162bbd00bc7b0548715572b2.scn"]
+source_file="res://assets/cc0/character/street_runner.glb"
+dest_files=["res://.godot/imported/street_runner.glb-81a3a724e93ef30b391d5ee2df383be1.scn"]
 
 [params]
 

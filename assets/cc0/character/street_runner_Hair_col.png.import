@@ -1,0 +1,37 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://b2gbvdimnl2aq"
+path="res://.godot/imported/street_runner_Hair_col.png-b96f00af68bde89babbb85cd938914a8.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "4ad3f7f637b7c7522f0445d5e1f8186c"
+}
+
+[deps]
+
+source_file="res://assets/cc0/character/street_runner_Hair_col.png"
+dest_files=["res://.godot/imported/street_runner_Hair_col.png-b96f00af68bde89babbb85cd938914a8.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1
