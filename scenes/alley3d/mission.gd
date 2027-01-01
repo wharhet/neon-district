@@ -58,6 +58,7 @@ var death_panel: PanelContainer
 var touch_layer: CanvasLayer
 var touch_dir := Vector2.ZERO
 var _touch_state := {}
+var _drag_blocked := {}
 
 func setup(p_alley: Node3D) -> void:
 	alley = p_alley
@@ -233,16 +234,26 @@ func _label(parent: Node, text: String, pos: Vector2, size := 22,
 func _build_hud() -> void:
 	hud_layer = CanvasLayer.new()
 	add_child(hud_layer)
-	objective_label = _label(hud_layer, "", Vector2(22, 16), 24, Color(0.55, 0.95, 1.0))
-	status_label = _label(hud_layer, "", Vector2(22, 616), 23)
-	prompt_label = _label(hud_layer, "", Vector2(440, 560), 26, Color(1, 0.9, 0.55))
-	detect_label = _label(hud_layer, "", Vector2(600, 70), 40, Color(1, 0.85, 0.3))
-	crosshair = _label(hud_layer, "+", Vector2(632, 338), 30, Color(0.8, 0.95, 1.0, 0.9))
-	toast_label = _label(hud_layer, "", Vector2(340, 110), 26, Color(1, 0.95, 0.75))
+	objective_label = _label(hud_layer, "", Vector2(22, 58), 26, Color(0.55, 0.95, 1.0))
+	status_label = _label(hud_layer, "", Vector2(22, -52), 26)
+	status_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	prompt_label = _label(hud_layer, "", Vector2(-400, -190), 30, Color(1, 0.9, 0.55))
+	prompt_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	prompt_label.size = Vector2(800, 44)
+	prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	detect_label = _label(hud_layer, "", Vector2(-60, 96), 48, Color(1, 0.85, 0.3))
+	detect_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	crosshair = _label(hud_layer, "+", Vector2(-14, -24), 34, Color(0.8, 0.95, 1.0, 0.9))
+	crosshair.set_anchors_preset(Control.PRESET_CENTER)
+	toast_label = _label(hud_layer, "", Vector2(-500, 150), 30, Color(1, 0.95, 0.75))
+	toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	toast_label.size = Vector2(1000, 44)
+	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	# 对话面板
 	dialogue_panel = PanelContainer.new()
-	dialogue_panel.position = Vector2(190, 430)
-	dialogue_panel.size = Vector2(900, 262)
+	dialogue_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	dialogue_panel.position = Vector2(-560, -430)
+	dialogue_panel.size = Vector2(1120, 400)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.02, 0.04, 0.09, 0.93)
 	style.border_color = Color(0.25, 0.85, 0.95)
@@ -263,8 +274,9 @@ func _build_hud() -> void:
 	hud_layer.add_child(dialogue_panel)
 	# 死亡面板
 	death_panel = PanelContainer.new()
-	death_panel.position = Vector2(390, 260)
-	death_panel.size = Vector2(500, 170)
+	death_panel.set_anchors_preset(Control.PRESET_CENTER)
+	death_panel.position = Vector2(-320, -110)
+	death_panel.size = Vector2(640, 220)
 	death_panel.add_theme_stylebox_override("panel", style)
 	var dl := _label(death_panel, "你倒在了雨里。\n按 R 重新开始委托 · F9 读取存档", Vector2.ZERO, 26,
 		Color(1, 0.6, 0.55))
@@ -275,20 +287,29 @@ func _build_hud() -> void:
 func _build_touch() -> void:
 	touch_layer = CanvasLayer.new()
 	add_child(touch_layer)
+	# [文字, 锚点预设, 偏移, 动作]；左下方向键，右下战斗键，半透明不挡画面
 	var specs := [
-		["▲", Vector2(86, 470), "up"], ["▼", Vector2(86, 580), "down"],
-		["◀", Vector2(16, 525), "left"], ["▶", Vector2(156, 525), "right"],
-		["射击", Vector2(1120, 540), "shoot"], ["互动", Vector2(1120, 450), "interact"],
-		["冲刺", Vector2(1010, 540), "dash"], ["蹲行", Vector2(1010, 450), "crouch"],
+		["▲", Control.PRESET_BOTTOM_LEFT, Vector2(150, -420), "up"],
+		["▼", Control.PRESET_BOTTOM_LEFT, Vector2(150, -180), "down"],
+		["◀", Control.PRESET_BOTTOM_LEFT, Vector2(20, -300), "left"],
+		["▶", Control.PRESET_BOTTOM_LEFT, Vector2(280, -300), "right"],
+		["射击", Control.PRESET_BOTTOM_RIGHT, Vector2(-190, -300), "shoot"],
+		["瞄准", Control.PRESET_BOTTOM_RIGHT, Vector2(-360, -300), "aim"],
+		["互动", Control.PRESET_BOTTOM_RIGHT, Vector2(-190, -450), "interact"],
+		["击倒", Control.PRESET_BOTTOM_RIGHT, Vector2(-360, -450), "takedown"],
+		["冲刺", Control.PRESET_BOTTOM_RIGHT, Vector2(-530, -300), "dash"],
+		["蹲行", Control.PRESET_BOTTOM_RIGHT, Vector2(-530, -450), "crouch"],
+		["换弹", Control.PRESET_BOTTOM_RIGHT, Vector2(-190, -160), "reload"],
 	]
 	for spec in specs:
 		var b := Button.new()
 		b.text = spec[0]
-		b.position = spec[1]
-		b.size = Vector2(96, 76)
-		b.modulate = Color(1, 1, 1, 0.55)
-		b.add_theme_font_size_override("font_size", 24)
-		var action: String = spec[2]
+		b.set_anchors_preset(spec[1])
+		b.position = spec[2]
+		b.size = Vector2(160, 130)
+		b.modulate = Color(1, 1, 1, 0.5)
+		b.add_theme_font_size_override("font_size", 32)
+		var action: String = spec[3]
 		b.button_down.connect(func() -> void: _touch_press(action, true))
 		b.button_up.connect(func() -> void: _touch_press(action, false))
 		touch_layer.add_child(b)
@@ -307,6 +328,14 @@ func _touch_press(action: String, pressed: bool) -> void:
 		_try_dash()
 	if action == "crouch":
 		crouching = pressed
+	if action == "aim":
+		aiming = pressed
+	if pressed and action == "takedown":
+		var target := _takedown_target()
+		if target != null:
+			target.knockout()
+	if pressed and action == "reload":
+		_start_reload()
 
 func _toast(text: String) -> void:
 	toast_label.text = text
@@ -628,6 +657,19 @@ func _reset_mission() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		touch_layer.visible = true
+		if event.pressed:
+			var vp := get_viewport().get_visible_rect().size
+			var on_button := false
+			for c in touch_layer.get_children():
+				if c is Button and (c as Button).get_global_rect().has_point(event.position):
+					on_button = true
+			_drag_blocked[event.index] = on_button or event.position.x < vp.x * 0.35
+		else:
+			_drag_blocked.erase(event.index)
+	if event is InputEventScreenDrag and not dialogue_open and not dead \
+			and not _drag_blocked.get(event.index, false):
+		alley.yaw -= event.relative.x * 0.0042
+		alley.pitch = clampf(alley.pitch - event.relative.y * 0.0036, -0.62, 0.5)
 	if dialogue_open:
 		if event is InputEventKey and event.pressed and not event.echo:
 			var n: int = event.keycode - KEY_1

@@ -28,9 +28,13 @@ var move_speed_mult := 1.0 # 蹲行/瞄准减速
 var crouching := false
 var dash_velocity := Vector3.ZERO # 冲刺义体
 var touch_dir := Vector2.ZERO
+var fps_label: Label
+var quality_btn: Button
+var quality_high := true # 高=原生1080p全开，均衡=FSR2缩放保流畅
 
 func _ready() -> void:
 	rng.seed = 20270101
+	Engine.max_fps = 60
 	InputSetup.register()
 	_build_environment()
 	_build_alley()
@@ -785,10 +789,25 @@ func _build_credits() -> void:
 	add_child(layer)
 	var hint := Label.new()
 	hint.text = "C 制作名单"
-	hint.position = Vector2(18, 660)
+	hint.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	hint.position = Vector2(18, -96)
 	hint.add_theme_font_size_override("font_size", 20)
 	hint.add_theme_color_override("font_color", Color(0.75, 0.85, 1.0, 0.85))
 	layer.add_child(hint)
+	fps_label = Label.new()
+	fps_label.position = Vector2(18, 12)
+	fps_label.add_theme_font_size_override("font_size", 28)
+	fps_label.add_theme_color_override("font_color", Color(0.55, 1.0, 0.65, 0.95))
+	fps_label.text = "FPS --"
+	layer.add_child(fps_label)
+	quality_btn = Button.new()
+	quality_btn.text = "画质:高(F10)"
+	quality_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	quality_btn.position = Vector2(-224, 12)
+	quality_btn.custom_minimum_size = Vector2(200, 52)
+	quality_btn.add_theme_font_size_override("font_size", 24)
+	quality_btn.pressed.connect(_toggle_quality)
+	layer.add_child(quality_btn)
 	credits_panel = PanelContainer.new()
 	credits_panel.set_anchors_preset(Control.PRESET_CENTER)
 	credits_panel.position = Vector2(-330, -230)
@@ -817,6 +836,17 @@ func _build_credits() -> void:
 	credits_panel.visible = false
 	layer.add_child(credits_panel)
 
+func _toggle_quality() -> void:
+	quality_high = not quality_high
+	var vp := get_viewport()
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+	vp.scaling_3d_scale = 1.0 if quality_high else 0.67
+	quality_btn.text = "画质:高(F10)" if quality_high else "画质:均衡(F10)"
+
+func _process(_delta: float) -> void:
+	if fps_label != null:
+		fps_label.text = "FPS %d" % Engine.get_frames_per_second()
+
 func show_credits() -> void:
 	if credits_panel != null:
 		credits_panel.visible = true
@@ -826,6 +856,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or DisplayServer.get_name() == "headless"):
 		yaw -= event.relative.x * 0.0026
 		pitch = clampf(pitch - event.relative.y * 0.0022, -0.62, 0.5)
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F10:
+		_toggle_quality()
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_C:
 		credits_panel.visible = not credits_panel.visible
 	if event.is_action_pressed("close_ui"):
