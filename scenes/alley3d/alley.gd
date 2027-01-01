@@ -3,7 +3,7 @@ extends Node3D
 ## Godot 4.3 Forward+：PBR 材质（Poly Haven CC0）、SDFGI/SSAO/SSR/Glow/体积雾/ACES。
 ## 角色：vinish.dev "Street Runner"（CC BY 4.0，57k 三角面、贴图、65 骨骼、Idle/Walk/Run）。
 ## 任务/存档逻辑复用现有 QuestManager / SaveManager（F5 存位置+任务，F9 读）。
-## 本阶段只验证画面，不做偷电点城玩法。
+## 玩法：佣兵委托《带她回家》第一步（潜行+强攻），见 mission.gd。
 
 const CC0 := "res://assets/cc0/"
 var rng := RandomNumberGenerator.new()
@@ -22,6 +22,12 @@ var auto_walk := false ## 录屏/截图用：自动向前走
 var auto_tour := false ## 录屏用：走→跑→转向走回的分段脚本
 var credits_panel: PanelContainer
 var _time := 0.0
+var mission: Node3D # 《带她回家》委托系统
+var input_locked := false # 对话/死亡时锁定移动
+var move_speed_mult := 1.0 # 蹲行/瞄准减速
+var crouching := false
+var dash_velocity := Vector3.ZERO # 冲刺义体
+var touch_dir := Vector2.ZERO
 
 func _ready() -> void:
 	rng.seed = 20270101
@@ -35,6 +41,9 @@ func _ready() -> void:
 	if "--auto-tour" in OS.get_cmdline_user_args():
 		auto_tour = true
 	_build_credits()
+	mission = load("res://scenes/alley3d/mission.gd").new()
+	add_child(mission)
+	mission.setup(self)
 	if OS.has_feature("editor") or DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -627,6 +636,8 @@ func _build_alley() -> void:
 func _build_player() -> void:
 	player = CharacterBody3D.new()
 	player.position = Vector3(0.4, 0.1, -1.5)
+	player.collision_layer = 2
+	player.collision_mask = 1
 	var shape := CollisionShape3D.new()
 	var capsule := CapsuleShape3D.new() # 仅碰撞体，不可见
 	capsule.radius = 0.34
@@ -812,7 +823,7 @@ func show_credits() -> void:
 
 # ---------- 输入 / 移动 / 存档复用 ----------
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if event is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or DisplayServer.get_name() == "headless"):
 		yaw -= event.relative.x * 0.0026
 		pitch = clampf(pitch - event.relative.y * 0.0022, -0.62, 0.5)
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_C:
@@ -821,7 +832,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if event.is_action_pressed("save_game"):
 		saver.save_game({"alley3d_pos": [player.position.x, player.position.y, player.position.z],
-			"quests": quests.to_dict()})
+			"quests": quests.to_dict(), "mission": mission.to_dict()})
 	if event.is_action_pressed("load_game"):
 		var state := saver.load_game()
 		if state.has("alley3d_pos"):
@@ -829,10 +840,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			player.position = Vector3(p[0], p[1], p[2])
 		if state.has("quests"):
 			quests.from_dict(state["quests"])
+		if state.has("mission"):
+			mission.from_dict(state["mission"])
 
 func _physics_process(delta: float) -> void:
 	_time += delta
+	if Input.is_key_pressed(KEY_BRACKETLEFT):
+		yaw += delta * 2.2
+	if Input.is_key_pressed(KEY_BRACKETRIGHT):
+		yaw -= delta * 2.2
 	var input_dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if touch_dir != Vector2.ZERO:
+		input_dir = touch_dir
+	if input_locked:
+		input_dir = Vector2.ZERO
 	if auto_walk:
 		input_dir = Vector2(0, -1)
 	var running := Input.is_action_pressed("run") or auto_walk
@@ -849,15 +870,15 @@ func _physics_process(delta: float) -> void:
 		else:
 			running = false
 			yaw = PI
-	var speed := 4.6 if running else 2.1
+	var speed := (4.6 if running else 2.1) * move_speed_mult
 	var basis_yaw := Basis(Vector3.UP, yaw)
 	var dir := (basis_yaw * Vector3(input_dir.x, 0, input_dir.y))
 	if dir.length() > 0.01:
 		dir = dir.normalized()
 		var target_yaw := atan2(dir.x, dir.z)
 		player.rotation.y = lerp_angle(player.rotation.y, target_yaw, delta * 10.0)
-	player.velocity.x = dir.x * speed * input_dir.length()
-	player.velocity.z = dir.z * speed * input_dir.length()
+	player.velocity.x = dir.x * speed * input_dir.length() + dash_velocity.x
+	player.velocity.z = dir.z * speed * input_dir.length() + dash_velocity.z
 	player.velocity.y -= 18.0 * delta
 	player.move_and_slide()
 	player.position.x = clampf(player.position.x, -3.9, 3.9)
