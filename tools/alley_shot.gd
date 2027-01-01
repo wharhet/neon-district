@@ -22,4 +22,10 @@ func _ready() -> void:
 		await get_tree().create_timer(0.4).timeout
 		get_viewport().get_texture().get_image().save_png("res://docs/art/" + shot[2])
 		print("saved ", shot[2])
+	alley.player.position = Vector3(0.4, 0.1, -0.5)
+	alley.yaw = 0.0
+	alley.show_credits()
+	await get_tree().create_timer(0.5).timeout
+	get_viewport().get_texture().get_image().save_png("res://docs/art/credits.png")
+	print("saved credits.png")
 	get_tree().quit()

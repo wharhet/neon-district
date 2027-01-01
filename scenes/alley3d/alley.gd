@@ -19,6 +19,8 @@ var vehicle: Node3D
 var quests := QuestManager.new()
 var saver := SaveManager.new()
 var auto_walk := false ## 录屏/截图用：自动向前走
+var auto_tour := false ## 录屏用：走→跑→转向走回的分段脚本
+var credits_panel: PanelContainer
 var _time := 0.0
 
 func _ready() -> void:
@@ -30,6 +32,9 @@ func _ready() -> void:
 	_build_atmosphere()
 	if "--auto-walk" in OS.get_cmdline_user_args():
 		auto_walk = true
+	if "--auto-tour" in OS.get_cmdline_user_args():
+		auto_tour = true
+	_build_credits()
 	if OS.has_feature("editor") or DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -125,6 +130,94 @@ func _darken_metal(node: Node, mat: Material) -> void:
 			mi.set_surface_override_material(i, mat)
 	for child in node.get_children():
 		_darken_metal(child, mat)
+
+
+func _window_at(pos: Vector3, rot_y: float, w := 0.92, h := 1.38) -> void:
+	## 窗户：窗框 + 十字窗棂 + 窗帘 + 室内明暗/色温差异，不再是同亮度发光矩形。
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = rot_y
+	add_child(root)
+	var frame_mat := _pbr("metal_plate", Vector3.ONE, Color(0.2, 0.22, 0.28), 0.55, 0.55)
+	_box(root, Vector3(w + 0.18, h + 0.18, 0.1), Vector3.ZERO, frame_mat)
+	var roll := rng.randf()
+	var glass: Material
+	if roll < 0.34: # 亮窗：色温与亮度各异
+		var temps := [Color(1, 0.6, 0.28), Color(1, 0.76, 0.42), Color(0.78, 0.86, 1.0), Color(1, 0.85, 0.6)]
+		glass = _emissive(temps[rng.randi() % temps.size()], rng.randf_range(0.4, 1.25))
+	elif roll < 0.55: # 半暗室内：弱光
+		glass = _emissive(Color(0.55, 0.42, 0.3), rng.randf_range(0.1, 0.28))
+	else: # 暗窗：玻璃反射
+		glass = _pbr("metal_plate", Vector3.ONE, Color(0.13, 0.19, 0.32), 0.1, 0.85)
+	_box(root, Vector3(w, h, 0.05), Vector3(0, 0, 0.035), glass)
+	_box(root, Vector3(0.055, h, 0.04), Vector3(0, 0, 0.07), frame_mat) # 竖窗棂
+	_box(root, Vector3(w, 0.055, 0.04), Vector3(0, h * 0.12, 0.07), frame_mat) # 横窗棂
+	if rng.randf() < 0.48: # 窗帘：遮住一部分玻璃
+		var curtain_cols := [Color(0.62, 0.5, 0.42), Color(0.45, 0.3, 0.3), Color(0.3, 0.42, 0.48), Color(0.58, 0.56, 0.5)]
+		var cmat := _pbr("blue_plaster_weathered", Vector3(3, 1, 1),
+			curtain_cols[rng.randi() % curtain_cols.size()], 0.95)
+		var cw := w * rng.randf_range(0.35, 0.62)
+		var cx := (w / 2 - cw / 2) * (1.0 if rng.randf() < 0.5 else -1.0)
+		_box(root, Vector3(cw, h * 0.96, 0.03), Vector3(cx, 0, 0.075), cmat)
+	_box(root, Vector3(w + 0.26, 0.07, 0.2), Vector3(0, -h / 2 - 0.1, 0.05), frame_mat) # 窗台
+
+func _bottle(pos: Vector3, tint: Color, lying := false) -> void:
+	## 玻璃瓶：瓶身+瓶颈+瓶盖，PBR 材质，真实比例（约 26cm）。
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = rng.randf() * TAU
+	if lying:
+		root.rotation.z = PI / 2
+		root.position.y = pos.y + 0.037
+	add_child(root)
+	var glass := _pbr("metal_plate", Vector3.ONE, tint, 0.12, 0.15)
+	_cyl(root, 0.037, 0.19, Vector3(0, 0.095, 0), glass)
+	_cyl(root, 0.014, 0.075, Vector3(0, 0.225, 0), glass)
+	_cyl(root, 0.016, 0.025, Vector3(0, 0.27, 0),
+		_pbr("metal_plate", Vector3.ONE, Color(0.75, 0.72, 0.7), 0.35, 0.85))
+
+func _can(pos: Vector3, tint: Color, lying := false) -> void:
+	## 易拉罐：金属 PBR，真实比例（约 11.5cm）。
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = rng.randf() * TAU
+	if lying:
+		root.rotation.z = PI / 2
+		root.position.y = pos.y + 0.033
+	add_child(root)
+	_cyl(root, 0.033, 0.115, Vector3(0, 0.058, 0),
+		_pbr("metal_plate", Vector3.ONE, tint, 0.32, 0.85))
+
+
+func _tint_model(node: Node, tint: Color, metallic: float, rough: float) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		for i in mi.mesh.get_surface_count():
+			var src := mi.mesh.surface_get_material(i)
+			if src is StandardMaterial3D:
+				var m := (src as StandardMaterial3D).duplicate() as StandardMaterial3D
+				m.albedo_color = tint
+				m.metallic = metallic
+				m.roughness = rough
+				mi.set_surface_override_material(i, m)
+	for child in node.get_children():
+		_tint_model(child, tint, metallic, rough)
+
+func _fix_trash_can(node: Node) -> void:
+	## 垃圾桶修复：原模型金属度过高+环境反射弱导致发白发紫；
+	## 保留其锈蚀贴图，压暗反照率、降金属度、提粗糙度，呈做旧镀锌铁皮感。
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		for i in mi.mesh.get_surface_count():
+			var src := mi.mesh.surface_get_material(i)
+			if src is StandardMaterial3D:
+				var m := (src as StandardMaterial3D).duplicate() as StandardMaterial3D
+				m.albedo_color = Color(0.42, 0.46, 0.52)
+				m.metallic = 0.45
+				m.roughness = 0.58
+				mi.set_surface_override_material(i, m)
+	for child in node.get_children():
+		_fix_trash_can(child)
 
 # ---------- 环境与光照 ----------
 func _build_environment() -> void:
@@ -237,14 +330,10 @@ func _build_alley() -> void:
 				for wcol in [-1.8, 0.0, 1.8]:
 					if rng.randf() < 0.24:
 						continue
-					var lit := rng.randf() < 0.42
 					var wy: float = 1.6 + floor_i * 2.9
 					var wz: float = z - 3.7 + wcol
-					_box(self, Vector3(0.08, 1.5, 1.05), Vector3(face_x, wy, wz), metal)
-					var glass := _emissive(Color(1, 0.72, 0.38), 0.95) if lit \
-						else _pbr("metal_plate", Vector3.ONE, Color(0.16, 0.22, 0.36), 0.12, 0.85)
-					_box(self, Vector3(0.05, 1.32, 0.88),
-						Vector3(face_x - 0.03 * side, wy, wz), glass)
+					_window_at(Vector3(face_x - 0.02 * side, wy, wz),
+						-PI / 2 if side > 0 else PI / 2)
 			# 一层：卷帘门 / 店门 / 摊位雨棚
 			var kind := i % 3
 			if kind == 0:
@@ -319,28 +408,39 @@ func _build_alley() -> void:
 		_box(self, Vector3(0.72, 0.04, 0.22), Vector3(spec[0] - 1.35 * lamp_side, 5.02, spec[1]),
 			_emissive(Color(1, 0.72, 0.4), 4.5))
 		_omni(Vector3(spec[0] - 1.35 * lamp_side, 4.8, spec[1]), Color(1, 0.66, 0.32), 3.2, 11.0)
-	# 地面杂物：纸片、易拉罐、线缆圈
-	var paper := _pbr("concrete_wall_004", Vector3.ONE, Color(0.72, 0.7, 0.66), 0.95)
-	for i in 42:
-		var px := rng.randf_range(-3.4, 3.4)
-		var pz := rng.randf_range(-49, -1)
-		if i % 3 == 0:
-			_cyl(self, 0.035, 0.11, Vector3(px, 0.06, pz), metal, Vector3(PI / 2, 0, rng.randf() * 3))
-		elif i % 3 == 1:
-			_box(self, Vector3(0.32, 0.012, 0.24), Vector3(px, 0.02, pz), paper, rng.randf() * 3)
+	# 地面杂物：纸箱/货箱真实模型 + 瓶罐，贴地摆放（删除无材质小方块）
+	for spec in [[-3.55, -9.5, 0.4, 1.0], [3.6, -16.5, -0.3, 0.85], [-3.6, -26.5, 0.9, 1.15],
+			[3.55, -34.5, 0.2, 0.9], [-3.5, -41.0, -0.5, 1.0], [3.6, -47.5, 0.7, 0.8]]:
+		_tint_model(_model("cardboard_box_01", Vector3(spec[0], 0.13, spec[1]), spec[2], spec[3]), Color(0.52, 0.44, 0.36), 0.0, 0.92)
+	_model("plastic_crate_01", Vector3(-3.6, 0.13, -15.0), 0.25)
+	_model("plastic_crate_01", Vector3(3.65, 0.13, -28.5), -0.4)
+	var bottle_cols := [Color(0.16, 0.4, 0.22), Color(0.42, 0.24, 0.1), Color(0.2, 0.3, 0.45)]
+	var can_cols := [Color(0.78, 0.78, 0.8), Color(0.7, 0.22, 0.2), Color(0.2, 0.4, 0.72)]
+	for i in 26:
+		var near_wall := (3.55 if i % 2 == 0 else -3.55) + rng.randf_range(-0.35, 0.35)
+		var pz2 := rng.randf_range(-49, -1.5)
+		var on_pavement := absf(near_wall) > 2.7
+		var base_y := 0.13 if on_pavement else 0.0
+		if i % 2 == 0:
+			_bottle(Vector3(near_wall, base_y, pz2), bottle_cols[i % 3], i % 5 == 0)
 		else:
-			_box(self, Vector3(0.22, 0.16, 0.18), Vector3(px, 0.08, pz), paper, rng.randf() * 3)
+			_can(Vector3(near_wall, base_y, pz2), can_cols[i % 3], i % 5 == 1)
+	# 少量湿纸片（薄片贴地）
+	var paper := _pbr("concrete_wall_004", Vector3.ONE, Color(0.6, 0.58, 0.54), 0.95)
+	for i in 10:
+		_box(self, Vector3(0.3, 0.008, 0.22),
+			Vector3(rng.randf_range(-2.4, 2.4), 0.012, rng.randf_range(-48, -2)), paper, rng.randf() * 3)
 	# 道具：垃圾袋、箱子、桶、变电箱、摊位
 	_model("trashbag", Vector3(-3.7, 0, -6), 0.4)
 	_model("trashbag", Vector3(-3.3, 0, -6.7), 2.1, 0.85)
 	_model("trashbag", Vector3(3.8, 0, -31), 1.2)
 	_model("plastic_crate_01", Vector3(3.6, 0, -13.5), 0.3)
 	_model("plastic_crate_01", Vector3(3.6, 0.42, -13.5), -0.2)
-	_model("cardboard_box_01", Vector3(-3.6, 0, -20), 0.5)
-	_model("metal_trash_can", Vector3(3.8, 0, -4.5))
-	_model("metal_trash_can", Vector3(-3.8, 0, -34))
+	_tint_model(_model("cardboard_box_01", Vector3(-3.6, 0.13, -20), 0.5), Color(0.52, 0.44, 0.36), 0.0, 0.92)
+	_fix_trash_can(_model("metal_trash_can", Vector3(3.75, 0.13, -4.5), 0.5, 0.92))
+	_fix_trash_can(_model("metal_trash_can", Vector3(-3.75, 0.13, -34), -0.8, 0.92))
 	var dark_metal := StandardMaterial3D.new() # 暗色做旧金属：不用花纹板贴图，避免噪点
-	dark_metal.albedo_color = Color(0.14, 0.16, 0.2)
+	dark_metal.albedo_color = Color(0.23, 0.26, 0.32)
 	dark_metal.roughness = 0.52
 	dark_metal.metallic = 0.62
 	dark_metal.roughness_texture = load(CC0 + "textures/metal_plate/metal_plate_rough_1k.jpg")
@@ -382,7 +482,37 @@ func _build_alley() -> void:
 		var lamp_color: Color = [Color(0.3, 1, 0.45), Color(1, 0.75, 0.25), Color(1, 0.3, 0.3)][i]
 		_cyl(self, 0.045, 0.05, Vector3(3.78, 2.05 - i * 0.26, -42.8),
 			_emissive(lamp_color, 2.2), Vector3(0, 0, PI / 2))
-	_omni(Vector3(2.4, 1.6, -42.8), Color(0.45, 1, 0.6), 1.5, 5.5, true)
+	_omni(Vector3(2.4, 1.6, -42.8), Color(0.45, 1, 0.6), 1.1, 5.0, true)
+	# 变电箱侧面补光：克制的暖白聚光，看清金属磨损/线缆/面板，不打成亮白
+	var fill := SpotLight3D.new()
+	fill.position = Vector3(0.1, 2.5, -39.6)
+	fill.light_color = Color(1.0, 0.88, 0.72)
+	fill.light_energy = 14.0
+	fill.spot_range = 10.0
+	fill.spot_angle = 34.0
+	fill.spot_attenuation = 1.1
+	add_child(fill)
+	fill.look_at(Vector3(3.5, 1.0, -42.8), Vector3.UP)
+	# 面板细节：检修门板、散热格栅、把手、警示牌
+	_box(self, Vector3(0.045, 0.85, 0.62), Vector3(2.8, 0.98, -42.8),
+		_pbr("metal_plate", Vector3.ONE, Color(0.3, 0.34, 0.4), 0.48, 0.62))
+	for v in 5:
+		_box(self, Vector3(0.03, 0.045, 0.5), Vector3(2.77, 0.68 + v * 0.11, -42.8),
+			_pbr("metal_plate", Vector3.ONE, Color(0.08, 0.09, 0.12), 0.7, 0.4))
+	_cyl(self, 0.022, 0.3, Vector3(2.74, 1.12, -42.56),
+		_pbr("metal_plate", Vector3.ONE, Color(0.55, 0.58, 0.62), 0.35, 0.8))
+	var warn_mat := StandardMaterial3D.new()
+	warn_mat.albedo_texture = load("res://assets/alley/sign_power.png")
+	warn_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	warn_mat.albedo_color = Color(0.85, 0.85, 0.85)
+	var warn := MeshInstance3D.new()
+	var wqm := QuadMesh.new()
+	wqm.size = Vector2(0.3, 0.42)
+	wqm.material = warn_mat
+	warn.mesh = wqm
+	warn.position = Vector3(2.76, 1.32, -43.02)
+	warn.rotation.y = -PI / 2
+	add_child(warn)
 	var cable_mat := _pbr("metal_plate", Vector3.ONE, Color(0.07, 0.08, 0.11), 0.72, 0.25)
 	# 墙面电缆：从壁挂电箱沿墙垂落、贴墙根走线到地面变电箱
 	for i in 3:
@@ -421,18 +551,14 @@ func _build_alley() -> void:
 	var end_signs := ["sign_bar.png", "sign_noodle.png", "sign_power.png", "sign_repair.png"]
 	for i in 7:
 		var bx := -27.0 + i * 9.0
-		var bh := rng.randf_range(13.0, 24.0)
+		var bh: float = [15.0, 22.0, 13.0, 26.0, 17.0, 24.0, 14.0][i]
 		_box(self, Vector3(8.6, bh, 6), Vector3(bx, bh / 2, -66.5),
 			wall_mats[i % wall_mats.size()])
 		for floor_i in range(1, int(bh / 2.9)):
 			for wcol in [-3.0, -1.0, 1.0, 3.0]:
 				if rng.randf() < 0.3:
 					continue
-				var lit2 := rng.randf() < 0.5
-				var glass2 := _emissive(Color(1, 0.74, 0.4), 1.0) if lit2 \
-					else _pbr("metal_plate", Vector3.ONE, Color(0.15, 0.21, 0.35), 0.12, 0.85)
-				_box(self, Vector3(1.05, 1.45, 0.07),
-					Vector3(bx + wcol, 1.6 + floor_i * 2.9, -63.45), glass2)
+				_window_at(Vector3(bx + wcol, 1.6 + floor_i * 2.9, -63.45), 0.0, 1.0, 1.45)
 		# 对街一层店面与招牌
 		_box(self, Vector3(3.6, 2.7, 0.1), Vector3(bx - 1.6, 1.35, -63.45), shutter)
 		var esign_mat := StandardMaterial3D.new()
@@ -463,11 +589,38 @@ func _build_alley() -> void:
 			for wcol in [-4.0, -1.4, 1.4, 4.0]:
 				if rng.randf() < 0.35:
 					continue
-				var lit3 := rng.randf() < 0.45
-				var glass3 := _emissive(Color(1, 0.74, 0.4), 0.95) if lit3 \
-					else _pbr("metal_plate", Vector3.ONE, Color(0.15, 0.21, 0.35), 0.12, 0.85)
-				_box(self, Vector3(0.07, 1.45, 1.05),
-					Vector3(5.95 * side2, 1.6 + floor_i * 2.9, -57 + wcol), glass3)
+				_window_at(Vector3(5.95 * side2, 1.6 + floor_i * 2.9, -57 + wcol),
+					-PI / 2 if side2 > 0 else PI / 2, 1.0, 1.45)
+	# 天桥/管架（中景层次）：横跨横街，桥面+桁架栏杆+桥下灯带+管道
+	var bridge_mat := _pbr("metal_plate", Vector3(4, 1, 1), Color(0.32, 0.38, 0.48), 0.5, 0.65)
+	_box(self, Vector3(34, 0.35, 2.6), Vector3(0, 7.6, -58.5), bridge_mat)
+	_box(self, Vector3(34, 0.12, 0.12), Vector3(0, 8.85, -57.35), bridge_mat)
+	_box(self, Vector3(34, 0.12, 0.12), Vector3(0, 8.85, -59.65), bridge_mat)
+	for i in 23:
+		var tx := -16.5 + i * 1.5
+		_box(self, Vector3(0.09, 1.15, 0.09), Vector3(tx, 8.3, -57.35), bridge_mat)
+		_box(self, Vector3(0.09, 1.15, 0.09), Vector3(tx, 8.3, -59.65), bridge_mat)
+	_box(self, Vector3(34, 0.07, 0.3), Vector3(0, 7.38, -57.6),
+		_emissive(Color(0.35, 0.85, 1.0), 2.6)) # 桥下青色灯带
+	for px2 in [-11.0, 11.0]:
+		_cyl(self, 0.32, 7.6, Vector3(px2, 3.8, -58.5), bridge_mat)
+	_cyl(self, 0.16, 34, Vector3(0, 8.15, -59.9),
+		_pbr("corrugated_iron", Vector3(6, 1, 1), Color(0.5, 0.42, 0.38), 0.55, 0.6),
+		Vector3(0, 0, PI / 2)) # 沿桥管线
+	_omni(Vector3(0, 6.9, -57.8), Color(0.4, 0.8, 1.0), 1.8, 13.0)
+	# 雾中远景高楼（后景层次）：中轴远塔 + 亮窗，靠雾拉开纵深
+	for spec in [[-7.0, 42.0, -88.0], [5.0, 50.0, -94.0], [14.0, 36.0, -84.0], [-16.0, 34.0, -82.0]]:
+		_box(self, Vector3(10, spec[1], 9), Vector3(spec[0], spec[1] / 2, spec[2]),
+			_pbr("concrete_wall_004", Vector3(3, 8, 1), Color(0.2, 0.24, 0.36)))
+		for w in 40:
+			if rng.randf() < 0.5:
+				_box(self, Vector3(0.65, 0.9, 0.1),
+					Vector3(spec[0] + rng.randf_range(-4.2, 4.2),
+						rng.randf_range(4, spec[1] - 2), spec[2] + 4.56),
+					_emissive(Color(1, 0.78, 0.45) if rng.randf() < 0.7 else Color(0.5, 0.9, 1),
+						rng.randf_range(0.7, 1.6)))
+		_box(self, Vector3(0.35, 0.35, 0.35), Vector3(spec[0], spec[1] + 0.4, spec[2]),
+			_emissive(Color(1, 0.25, 0.25), 3.5)) # 航空障碍灯
 	_collider(Vector3(13, 6, 1), Vector3(0, 3, -52.2))
 
 # ---------- 角色与过肩镜头 ----------
@@ -614,11 +767,56 @@ func _build_atmosphere() -> void:
 	vehicle.position = Vector3(-38, 27, -78)
 	add_child(vehicle)
 
+
+# ---------- 制作名单（C 键开关） ----------
+func _build_credits() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var hint := Label.new()
+	hint.text = "C 制作名单"
+	hint.position = Vector2(18, 660)
+	hint.add_theme_font_size_override("font_size", 20)
+	hint.add_theme_color_override("font_color", Color(0.75, 0.85, 1.0, 0.85))
+	layer.add_child(hint)
+	credits_panel = PanelContainer.new()
+	credits_panel.set_anchors_preset(Control.PRESET_CENTER)
+	credits_panel.position = Vector2(-330, -230)
+	credits_panel.size = Vector2(660, 460)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.03, 0.05, 0.1, 0.92)
+	style.border_color = Color(0.2, 0.8, 0.95)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(10)
+	style.set_content_margin_all(28)
+	credits_panel.add_theme_stylebox_override("panel", style)
+	var label := Label.new()
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.add_theme_font_size_override("font_size", 21)
+	label.add_theme_color_override("font_color", Color(0.9, 0.94, 1.0))
+	label.text = "制作名单 Credits\n\n" \
+		+ "主角 Street Runner：作者 vinish.dev\n" \
+		+ "来源：https://vinish.dev/free-3d-models/premium-heroes-and-creatures\n" \
+		+ "许可：CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）\n\n" \
+		+ "PBR 材质与道具（沥青、砖墙、变电箱、垃圾桶、纸箱等）：\n" \
+		+ "Poly Haven，CC0 1.0（https://polyhaven.com）\n\n" \
+		+ "动画库 Universal Animation Library：Quaternius，CC0 1.0\n\n" \
+		+ "招牌文字、蒸汽、积水遮罩：本项目原创程序化生成。\n\n" \
+		+ "《霓虹街区》原创开发中。按 C 关闭。"
+	credits_panel.add_child(label)
+	credits_panel.visible = false
+	layer.add_child(credits_panel)
+
+func show_credits() -> void:
+	if credits_panel != null:
+		credits_panel.visible = true
+
 # ---------- 输入 / 移动 / 存档复用 ----------
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		yaw -= event.relative.x * 0.0026
 		pitch = clampf(pitch - event.relative.y * 0.0022, -0.62, 0.5)
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_C:
+		credits_panel.visible = not credits_panel.visible
 	if event.is_action_pressed("close_ui"):
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if event.is_action_pressed("save_game"):
@@ -638,6 +836,19 @@ func _physics_process(delta: float) -> void:
 	if auto_walk:
 		input_dir = Vector2(0, -1)
 	var running := Input.is_action_pressed("run") or auto_walk
+	if auto_tour:
+		# 30 秒录屏脚本：走 10s → 跑 6s → 转向 2s → 走回 12s
+		input_dir = Vector2(0, -1)
+		if _time < 10.0:
+			running = false
+		elif _time < 16.0:
+			running = true
+		elif _time < 18.0:
+			running = false
+			yaw = lerp_angle(yaw, PI, delta * 1.6) # 平滑转向
+		else:
+			running = false
+			yaw = PI
 	var speed := 4.6 if running else 2.1
 	var basis_yaw := Basis(Vector3.UP, yaw)
 	var dir := (basis_yaw * Vector3(input_dir.x, 0, input_dir.y))
